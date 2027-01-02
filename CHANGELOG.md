@@ -4,6 +4,45 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.44] - 2027-01-02
+
+### Added
+- **HP 3458A Pre-Run ACAL & Shared ACAL History**:
+  - Added a **Pre-Run ACAL (HP 3458A)** selector (`None`, `DCV`, `AC`, `ALL`) under **Reference Measurement & Bus Timing** when an HP 3458A is active in the bench configuration.
+  - Executing ACAL displays a long-operation wait modal (matching Self-Test and CalCheck), verifies the error queue, and appends captured `CAL?` constants (`CAL? 72`, `CAL? 73`, `CAL? 1,1`, `CAL? 2,1`, `TEMP?`) to the shared `cal72_logs/` history store when both applications share the same directory and matching GPIB endpoint.
+- **Test Points Editor Mid-Sequence ACAL Gates**:
+  - Added **Add ACAL Gate above** / **Add ACAL Gate below** context-menu actions in the **Test Points Editor** to schedule mid-sequence Auto-Calibration gates (`ACAL DCV`, `ACAL AC`, `ACAL OHMS`, `ACAL ALL`) with live wait-modal feedback.
+- **Universal Serial Poll (`SPOLL`) & Live-Run I/O Stream Console**:
+  - Added a **Serial Poll** button next to **Query** across all applications with an **I/O Stream Log** (`Pandora-Calibration`, `Pandora-3458A`, `Pandora-57xx`, `Pandora-Datron`, and `Pandora-PPA`), reporting the IEEE-488 status byte (`STB`) with decoded `MAV`/`ESB`/`RQS` bits.
+  - Unlocked the **I/O Stream Log** console (`Write`, `Read`, `Send Query`, `Serial Poll`) during active calibration runs by queuing manual bus commands for execution on the next safe bus timeslot between transactions.
+- **Dual-Source MIL 6010B DCC Bridge Orchestration**:
+  - Added automatic IAL synchronization when adding or enabling a MIL 6010B DCC Bridge in either **Bench Connection** or **Block Diagram**, enabling DCC bridge options and backfilling `OHM-DCC` points automatically.
+  - Added dual-source DCC orchestration so a second programmable resistance-sourcing instrument (e.g., Fluke 5720A as `Rs` reference standard alongside Fluke 5450A as `Rx` DUT) is connected, programmed per test point, settled, and returned to standby cleanly alongside the 6010B.
+- **Resizable Results & Plots Chart Pane**:
+  - Added a persistent draggable horizontal resize handle below the chart container in **Results & Plots** (`220–900 px`, double-click to reset) so all charts remain manually resizable.
+- **Pandora Protocol Spell (`.pps`) Format Upgrade**:
+  - Updated `.pps` export/import to include all current Test Points Editor columns (`source`, `zero_null`, and MIL 6010B DCC parameters), a `[settings]` block storing Calibration Parameters, and an `[uncertainty]` dataset block below the main datapoints.
+  - Filtered `.pps` exports strictly to enabled points supported by the active IAL bench configuration, implemented targeted subset merging on `.pps` import into more capable setups, added a per-instrument `default_spells/` hook for **Reset Defaults**, and removed the legacy **Saved Procedures** block from **Calibration Parameters**.
+
+### Changed
+- **JetBrains Mono PDF Typography & Matching Table Units**:
+  - Bundled SIL OFL **JetBrains Mono** (`JetBrainsMono-Regular.ttf`) across all PDF reports for improved numerical legibility and distinct zeros.
+  - Wired the Results table's SI vs. relative ppm unit toggle (`report_show_abs_units`) into PDF certificate generation so exported PDFs match the user's selected table units.
+- **Universal Network-Loss Resume**:
+  - Extended `resume_completed_points` cursor tracking across all verification campaign runners (Fluke 57xx, Datron 4708/4808/4200A, Fluke 5440A/B, Fluke 5450A, Disciplined, DCC Bridge, and Fixed Standards) so `Reconnect & Resume` always continues from the exact interrupted test point.
+- **UI Deduplication & Strict IAL Button Gating**:
+  - Consolidated **Capture Stage** (`As-Found` / `As-Returned`) to a single selector at the top of **Calibration Parameters**, kept **Disciplined Role Assignment** exclusively in **Calibration Parameters**, kept the **42 V High-Voltage Gate** exclusively in **Calibration Parameters** (removing it from **Adjustments** and **Protocol Profile**), removed legacy **Wiring & Procedure Help** buttons obsoleted by **Block Diagram**, and strictly gated **Protocol Profile** action buttons by active IAL instrument capabilities.
+- **Header Status Monitor Formatting & Anti-Jitter Columns**:
+  - Hid relative `(±... ppm)` suffixes in header status readouts for near-zero points and deviations exceeding `10,000 ppm`.
+  - Replaced dynamic-width inline header separators with fixed, evenly split clipped columns and fixed vertical separators to eliminate text-width UI jitter.
+
+### Fixed
+- **Results & Plots Vertical Scroll Single-Row Selection**:
+  - Fixed clicking rows below the first visible page in **Results & Plots** unintentionally triggering range multiselect by requiring pointer movement past a drag threshold before engaging drag-selection and clipping the table viewport to the outer scroll clip rectangle.
+- **MIL 6010B `Meas M` Priority & 1000 ms SPOLL / `Q` Error Check**:
+  - Fixed `OHM-DCC` execution paths so the Test Points Editor's `Meas M` (`mil6010b_override.meas_count`) takes priority over global Calibration Parameters sample counts.
+  - Slowed physical MIL 6010B serial-poll pacing (`MIL6010B_MIN_SPOLL_PERIOD`) from `100 ms` to `1000 ms` and added immediate `Q` status/error querying on unexpected non-zero `STB` bytes.
+
 ## [0.8.43] - 2027-01-01
 
 ### Added

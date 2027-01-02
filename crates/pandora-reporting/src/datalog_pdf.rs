@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
 
 fn draw_pdf_rect(
     layer: &PdfLayerReference,

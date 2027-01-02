@@ -2868,7 +2868,7 @@ impl Modals {
                     } else {
                         describe_wiring_group(eff_group)
                     };
-                    let help_anchor = help_anchor_for_wiring_group(eff_group);
+                    let _help_anchor = help_anchor_for_wiring_group(eff_group);
 
                     ui.horizontal(|ui| {
                         let standby_color = match (gate_ctx.calibrator, gate_ctx.standby_confirmed) {
@@ -2881,22 +2881,6 @@ impl Modals {
                         }
                         draw_pill(ui, gate_ctx.standby_label(), Color32::WHITE, standby_color);
                         draw_pill(ui, "ACTION REQUIRED", Color32::WHITE, pal.accent);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .button(
-                                    RichText::new("Wiring & Procedure Help ↗")
-                                        .size(12.5)
-                                        .strong()
-                                        .color(pal.accent_fg()),
-                                )
-                                .on_hover_text(
-                                    "Open the illustrated HTML Bench Wiring & Calibration Procedure Help at this exact step",
-                                )
-                                .clicked()
-                            {
-                                app.open_wiring_help_guide(ctx, help_anchor);
-                            }
-                        });
                     });
                     ui.add_space(6.0);
                     ui.label(RichText::new(&eff_title).strong().size(18.0));
@@ -3343,28 +3327,6 @@ impl Modals {
                                 pal.hv_danger
                             },
                         );
-                        if let Some(eff_grp) = eff_group_opt {
-                            let help_anchor = help_anchor_for_wiring_group(eff_grp);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .button(
-                                            RichText::new("Wiring & Procedure Help ↗")
-                                                .size(12.5)
-                                                .strong()
-                                                .color(pal.accent_fg()),
-                                        )
-                                        .on_hover_text(
-                                            "Open the illustrated HTML Bench Wiring & Calibration Procedure Help at this exact step",
-                                        )
-                                        .clicked()
-                                    {
-                                        app.open_wiring_help_guide(ctx, help_anchor);
-                                    }
-                                },
-                            );
-                        }
                     });
                     ui.add_space(6.0);
                     ui.label(

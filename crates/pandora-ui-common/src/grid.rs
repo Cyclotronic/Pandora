@@ -721,9 +721,10 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
 
     /// Evaluates mouse pointer position during drag gestures to trigger vertical auto-scrolling.
     fn handle_drag_auto_scroll(&mut self, ui: &Ui, body: Rect) {
-        let (pointer, down, now, focused) = ui.input(|i| {
+        let (pointer, press_origin, down, now, focused) = ui.input(|i| {
             (
                 i.pointer.interact_pos(),
+                i.pointer.press_origin(),
                 i.pointer.primary_down(),
                 i.time,
                 i.focused,
@@ -736,6 +737,13 @@ impl<F: Fn(usize, usize) -> Cell> Grid<F> {
         let (Some(p), Some((ar, _))) = (pointer, self.state.anchor_cell) else {
             return;
         };
+        // Only engage drag-selection once the pointer actually moves past a drag threshold,
+        // preventing stationary single clicks from triggering range multiselect.
+        if let Some(origin) = press_origin {
+            if origin.distance(p) < 4.0 {
+                return;
+            }
+        }
         let Some((&(r, c), _)) = self
             .rendered_cells
             .iter()

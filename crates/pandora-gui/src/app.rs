@@ -1895,7 +1895,14 @@ impl Cal5700App {
                     self.meter_5790a_enabled = inst.enabled;
                 }
                 "mil_6010b" => {
+                    let was_enabled = self.config.mil6010b_enabled;
                     self.config.mil6010b_enabled = inst.enabled;
+                    if inst.enabled && !was_enabled {
+                        pandora_core::protocol::backfill_ohm_dcc_points(
+                            &mut self.config.custom_points,
+                            self.config.calibrator_family.is_datron(),
+                        );
+                    }
                 }
                 "hp_3458a" | "datron_1281" | "datron_1271" | "datron_4950" | "fluke_8508a"
                 | "keithley_2002" | "keithley_2001" | "keithley_2182" | "keithley_2182a"
@@ -1904,6 +1911,47 @@ impl Cal5700App {
                 }
                 _ => {}
             }
+        }
+
+        // 1b. Dual-source DCC bridge: if MIL 6010B is enabled and a secondary resistance-sourcing
+        // IAL instrument (e.g. Fluke 5720A as Rs standard alongside 5450A as Rx DUT) is enabled in
+        // the bench setup, bind it automatically to `mil6010b_rs_source`.
+        if self.config.mil6010b_enabled {
+            let mut found_rs: Option<pandora_core::protocol::Mil6010bRsSourceConfig> = None;
+            let primary_fam = self.config.calibrator_family;
+            for inst in &self.block_diagram.bench_setup.instances {
+                if !inst.enabled {
+                    continue;
+                }
+                let Some(fp) = self.block_diagram.inventory.get(&inst.footprint_id) else {
+                    continue;
+                };
+                let candidate_fam = match fp.driver_id.as_str() {
+                    "fluke_5700a" => Some(pandora_core::CalibratorFamily::Fluke5700A),
+                    "fluke_5700a_ep" => Some(pandora_core::CalibratorFamily::Fluke5700Aep),
+                    "fluke_5720a" => Some(pandora_core::CalibratorFamily::Fluke5720A),
+                    "fluke_5730a" => Some(pandora_core::CalibratorFamily::Fluke5730A),
+                    "fluke_5450a" => Some(pandora_core::CalibratorFamily::Fluke5450A),
+                    "datron_4708" => Some(pandora_core::CalibratorFamily::Datron4708),
+                    "datron_4808" => Some(pandora_core::CalibratorFamily::Datron4808),
+                    _ => None,
+                };
+                if let Some(fam) = candidate_fam {
+                    if fam != primary_fam {
+                        let ep = self.config.calibrator_endpoint.clone();
+                        found_rs = Some(pandora_core::protocol::Mil6010bRsSourceConfig {
+                            enabled: true,
+                            family: fam,
+                            endpoint: ep,
+                            label: fp.display_tag.clone(),
+                        });
+                        break;
+                    }
+                }
+            }
+            self.config.mil6010b_rs_source = found_rs;
+        } else {
+            self.config.mil6010b_rs_source = None;
         }
 
         // 2. Propagate valid wired connections to enabled test functions in Calibration Parameters.
@@ -6224,12 +6272,18 @@ impl Cal5700App {
 
     fn show_graph_and_results(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let avail = ui.available_height();
-        let plot_h = if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0 {
+        let default_plot_h = if self.plot_tab == PlotsPanel::OVERVIEW && self.gum_view_mode == 0 {
             (avail * 0.46).clamp(300.0, 460.0)
         } else {
             (avail * 0.50).clamp(280.0, 480.0)
         };
-        let table_h = (avail - plot_h - 16.0).max(360.0);
+        let plot_h_id = egui::Id::new("results_plots_chart_height_px");
+        let mut plot_h = ui
+            .ctx()
+            .data_mut(|d| d.get_persisted::<f32>(plot_h_id))
+            .unwrap_or(default_plot_h)
+            .clamp(220.0, 900.0);
+        let table_min_h = (avail - plot_h - 24.0).max(360.0);
 
         egui::ScrollArea::vertical()
             .id_salt("results_plots_page_vscroll")
@@ -6239,8 +6293,60 @@ impl Cal5700App {
                 ui.allocate_ui(egui::vec2(width, plot_h), |ui| {
                     PlotsPanel::show(self, ui, pal);
                 });
-                ui.add_space(10.0);
-                ui.allocate_ui(egui::vec2(width, table_h), |ui| {
+
+                // Draggable horizontal resize handle so charts remain manually resizable.
+                let (handle_rect, handle_resp) =
+                    ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::click_and_drag());
+                if handle_resp.hovered() || handle_resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if handle_resp.dragged() {
+                    plot_h = (plot_h + handle_resp.drag_delta().y).clamp(220.0, 900.0);
+                    ui.ctx().data_mut(|d| d.insert_persisted(plot_h_id, plot_h));
+                }
+                if handle_resp.double_clicked() {
+                    plot_h = default_plot_h;
+                    ui.ctx().data_mut(|d| d.insert_persisted(plot_h_id, plot_h));
+                }
+                let line_col = if handle_resp.dragged() {
+                    pal.accent
+                } else if handle_resp.hovered() {
+                    pal.text_secondary
+                } else {
+                    pal.border
+                };
+                let cy = handle_rect.center().y;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(handle_rect.left() + 8.0, cy),
+                        egui::pos2(handle_rect.right() - 8.0, cy),
+                    ],
+                    egui::Stroke::new(1.5_f32, line_col),
+                );
+                let grip_w = 36.0;
+                let cx = handle_rect.center().x;
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(cx - grip_w * 0.5, cy - 2.0),
+                        egui::pos2(cx + grip_w * 0.5, cy - 2.0),
+                    ],
+                    egui::Stroke::new(1.5_f32, line_col),
+                );
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(cx - grip_w * 0.5, cy + 2.0),
+                        egui::pos2(cx + grip_w * 0.5, cy + 2.0),
+                    ],
+                    egui::Stroke::new(1.5_f32, line_col),
+                );
+                handle_resp.on_hover_text("Drag to resize chart height (double-click to reset)");
+
+                ui.add_space(4.0);
+                // Let ResultsPanel expand to its natural height inside the outer page scroll
+                // so selection viewport clipping matches the true visible scroll window.
+                ui.vertical(|ui| {
+                    ui.set_min_width(width);
+                    ui.set_min_height(table_min_h);
                     self.last_inner_split_bottom_rect = Some(ui.max_rect());
                     ResultsPanel::show(self, ui, pal);
                 });

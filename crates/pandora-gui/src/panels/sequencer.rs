@@ -16,7 +16,7 @@ use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke}
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Line, LineStyle, Plot, Points};
 use pandora_core::{
-    default_editable_points_for_profile, export_pps_spell,
+    default_editable_points_for_profile,
     manual_specs::{CalInterval, VerificationPointProfile},
     parse_pps_spell,
     protocol::{
@@ -305,8 +305,10 @@ struct TestPointContextMenuState {
 enum TestPointContextAction {
     AddPointAbove(usize, bool, ProtocolTableGroup),
     AddGateAbove(usize, ProtocolTableGroup),
+    AddAcalGateAbove(usize, ProtocolTableGroup),
     AddPointBelow(usize, bool, ProtocolTableGroup),
     AddGateBelow(usize, ProtocolTableGroup),
+    AddAcalGateBelow(usize, ProtocolTableGroup),
     Disable(Vec<usize>),
     Enable(Vec<usize>),
     Cut(Vec<usize>),
@@ -373,6 +375,14 @@ fn apply_test_point_context_action(
             points.insert(insert_at, group.new_gate_for_group());
             Some(insert_at)
         }
+        TestPointContextAction::AddAcalGateAbove(anchor, group) => {
+            let insert_at = anchor.min(points.len());
+            points.insert(
+                insert_at,
+                EditableTestPoint::acal_gate_row("DCV", group.gate_tag()),
+            );
+            Some(insert_at)
+        }
         TestPointContextAction::AddPointBelow(anchor, is_datron, group) => {
             let insert_at = if points.is_empty() {
                 0
@@ -389,6 +399,18 @@ fn apply_test_point_context_action(
                 (anchor + 1).min(points.len())
             };
             points.insert(insert_at, group.new_gate_for_group());
+            Some(insert_at)
+        }
+        TestPointContextAction::AddAcalGateBelow(anchor, group) => {
+            let insert_at = if points.is_empty() {
+                0
+            } else {
+                (anchor + 1).min(points.len())
+            };
+            points.insert(
+                insert_at,
+                EditableTestPoint::acal_gate_row("DCV", group.gate_tag()),
+            );
             Some(insert_at)
         }
         TestPointContextAction::Disable(rows) => {
@@ -504,6 +526,14 @@ fn render_test_point_context_menu_popup(
                     chosen = Some(TestPointContextAction::AddGateAbove(top_anchor, group));
                     close = true;
                 }
+                if ui
+                    .button(RichText::new("Add ACAL Gate above").color(pal.accent_fg()))
+                    .on_hover_text("Insert a mid-sequence Auto-Calibration (ACAL) gate row above")
+                    .clicked()
+                {
+                    chosen = Some(TestPointContextAction::AddAcalGateAbove(top_anchor, group));
+                    close = true;
+                }
                 if ui.button("Add Point below").clicked() {
                     chosen = Some(TestPointContextAction::AddPointBelow(
                         paste_anchor,
@@ -517,6 +547,17 @@ fn render_test_point_context_menu_popup(
                     .clicked()
                 {
                     chosen = Some(TestPointContextAction::AddGateBelow(paste_anchor, group));
+                    close = true;
+                }
+                if ui
+                    .button(RichText::new("Add ACAL Gate below").color(pal.accent_fg()))
+                    .on_hover_text("Insert a mid-sequence Auto-Calibration (ACAL) gate row below")
+                    .clicked()
+                {
+                    chosen = Some(TestPointContextAction::AddAcalGateBelow(
+                        paste_anchor,
+                        group,
+                    ));
                     close = true;
                 }
 
@@ -1130,10 +1171,6 @@ impl SequencerPanel {
             }
 
             ui.horizontal_wrapped(|ui| {
-                if !for_adjustments && compact_protocol_bar {
-                    Self::show_capture_stage_switch(app, ui, pal);
-                    ui.separator();
-                }
                 let start_lbl = if compact_protocol_bar {
                     match app.config.capture_stage {
                         CaptureStageMode::AsFound => "Start Calibration (As-Found)",
@@ -2194,19 +2231,6 @@ impl SequencerPanel {
                             .size(12.5)
                             .color(pal.text_secondary),
                     );
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        Self::show_capture_stage_switch(app, ui, pal);
-                        ui.label(
-                            RichText::new(
-                                "Explicitly selects whether captured calibration points record into As-Found or merge into As-Returned.",
-                            )
-                            .size(12.2)
-                            .color(pal.text_muted),
-                        );
-                    });
                 });
 
                 ui.add_space(10.0);
@@ -2714,6 +2738,25 @@ impl SequencerPanel {
                                 }
                                 let dmm_kind = app.config.primary_dmm;
                                 let dmm_lbl = dmm_kind.short_label();
+                                if dmm_kind == PrimaryReferenceDmm::Hp3458A
+                                    && app.config.meter_3458a_enabled
+                                {
+                                    ui.label("Pre-Run ACAL (HP 3458A):");
+                                    crate::theme::combo_box("seq_pre_run_acal_3458a_cb")
+                                        .selected_text(app.config.pre_run_acal_3458a.short_label())
+                                        .width(210.0)
+                                        .show_ui(ui, |ui| {
+                                            for mode in pandora_core::protocol::PreRunAcal3458A::ALL
+                                            {
+                                                ui.selectable_value(
+                                                    &mut app.config.pre_run_acal_3458a,
+                                                    mode,
+                                                    mode.label(),
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
                                 let nplc_bounds = pandora_core::dmm_nplc_bounds(dmm_kind);
                                 let nplc_applicable = app.config.meter_3458a_enabled
                                     && app.config.point_profile
@@ -4120,66 +4163,6 @@ impl SequencerPanel {
                     ui.ctx()
                         .data_mut(|d| d.insert_temp(seq_pair_h_id, target_h));
                 }
-
-                ui.add_space(10.0);
-
-                // 4. Saved Procedures (placed under all items)
-                card_frame(pal).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Saved Procedures:").strong());
-                        if !app.profiles_store.workflow_presets.is_empty() {
-                            let names: Vec<String> = app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .map(|p| p.name.clone())
-                                .collect();
-                            for (idx, name) in names.iter().enumerate() {
-                                let is_active = app
-                                    .workflow_preset_name_input
-                                    .trim()
-                                    .eq_ignore_ascii_case(name);
-                                if ui.selectable_label(is_active, name).clicked() {
-                                    app.apply_saved_workflow_preset(idx);
-                                    if app.config.operation_mode.writes_nvm()
-                                        && !app.config.adjustments_unlocked
-                                    {
-                                        app.apply_operation_mode(OperationMode::BasicCalibration);
-                                    }
-                                }
-                            }
-                        }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.workflow_preset_name_input)
-                                .hint_text("Save current procedure as...")
-                                .desired_width(195.0),
-                        );
-                        let can_save = !app.workflow_preset_name_input.trim().is_empty();
-                        if ui
-                            .add_enabled(can_save, egui::Button::new("Save Procedure"))
-                            .on_hover_text(
-                                "Saves this procedure preset into your local Pandora profiles store (.local.json) in the application data folder. Use 'Export .pps' to save a standalone Pandora Protocol Spell file.",
-                            )
-                            .clicked()
-                        {
-                            app.save_current_workflow_preset();
-                        }
-                        let entered = app.workflow_preset_name_input.trim().to_string();
-                        let exists = !entered.is_empty()
-                            && app
-                                .profiles_store
-                                .workflow_presets
-                                .iter()
-                                .any(|p| p.name.trim().eq_ignore_ascii_case(&entered));
-                        if ui
-                            .add_enabled(exists, egui::Button::new("Delete"))
-                            .clicked()
-                        {
-                            app.delete_saved_workflow_preset(&entered);
-                        }
-                    });
-                });
             });
     }
 
@@ -5782,32 +5765,42 @@ impl SequencerPanel {
                         if ui
                             .button(RichText::new("Reset Defaults").strong())
                             .on_hover_text(
-                                "Reset Custom Editable Table to the complete default factory test point table (including OHM 2W & 1 kV)",
+                                "Reset Custom Editable Table to the per-instrument default .pps spell (if supplied in default_spells/) or factory default test points",
                             )
                             .clicked()
                         {
-                            app.config.custom_points = if is_datron {
-                                default_editable_points_for_datron_profile(
-                                    d_model,
-                                    d_intv,
-                                    VerificationPointProfile::ServiceManual,
-                                    allow_ext_5790a,
-                                )
+                            let app_dir = pandora_transport::resolve_app_path(std::path::Path::new("."));
+                            if let Some(def_spell) =
+                                pandora_core::pps::load_default_pps_for_bench(&app_dir, &app.config)
+                            {
+                                app.config.custom_points = def_spell.points;
+                                if let Some(ref settings) = def_spell.app_settings {
+                                    settings.apply_to_config(&mut app.config);
+                                }
                             } else {
-                                default_editable_points_for_profile_with_5725a(
-                                    VerificationPointProfile::ServiceManual,
-                                    has_5725a_amp,
-                                )
-                            };
-                            app.config.custom_points =
-                                pandora_core::expand_zero_ohm_points_for_dmm(
-                                    std::mem::take(&mut app.config.custom_points),
+                                app.config.custom_points = if is_datron {
+                                    default_editable_points_for_datron_profile(
+                                        d_model,
+                                        d_intv,
+                                        VerificationPointProfile::ServiceManual,
+                                        allow_ext_5790a,
+                                    )
+                                } else {
+                                    default_editable_points_for_profile_with_5725a(
+                                        VerificationPointProfile::ServiceManual,
+                                        has_5725a_amp,
+                                    )
+                                };
+                                app.config.custom_points =
+                                    pandora_core::expand_zero_ohm_points_for_dmm(
+                                        std::mem::take(&mut app.config.custom_points),
+                                        app.config.primary_dmm,
+                                    );
+                                pandora_core::apply_optimal_dmm_ranges_to_points(
+                                    &mut app.config.custom_points,
                                     app.config.primary_dmm,
                                 );
-                            pandora_core::apply_optimal_dmm_ranges_to_points(
-                                &mut app.config.custom_points,
-                                app.config.primary_dmm,
-                            );
+                            }
                             app.config.point_profile = VerificationPointProfile::CustomTable;
                         }
                         if ui
@@ -5830,6 +5823,10 @@ impl SequencerPanel {
                                 app.config.primary_dmm,
                             );
                         }
+                        let is_res_only = app.config.calibrator_family.is_resistance_only();
+                        let is_dcv_only = app.config.calibrator_family.is_dcv_only();
+                        let source_supports_ac = !is_res_only && !is_dcv_only;
+                        let show_5790a_btns = app.meter_5790a_enabled && source_supports_ac;
                         if is_datron {
                             if ui.button("Load Datron Sec. 7 Cardinal -> Custom").clicked() {
                                 app.config.custom_points =
@@ -5875,7 +5872,7 @@ impl SequencerPanel {
                                 );
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
-                        } else {
+                        } else if !is_res_only && !is_dcv_only {
                             if ui.button("Load Service Manual -> Custom").clicked() {
                                 app.config.custom_points =
                                     default_editable_points_for_profile_with_5725a(
@@ -5911,56 +5908,48 @@ impl SequencerPanel {
                                 app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
                         }
-                        if ui
-                            .button(
-                                RichText::new("Load 5790A ACV -> Custom")
-                                    .strong()
-                                    .color(pal.accent_fg()),
-                            )
-                            .on_hover_text(
-                                "Populate Custom Editable Table with the spec-filtered 27-frequency x 46-pair Fluke 5790A ACV matrix",
-                            )
-                            .clicked()
-                        {
-                            app.config.custom_points = default_editable_points_for_5790a_acv(
-                                app.config.calibrator_family,
-                                has_5725a_amp,
-                                use_5790a_input1,
-                            );
-                            app.config.point_profile = VerificationPointProfile::CustomTable;
-                        }
-                        if ui
-                            .button(
-                                RichText::new("Load 5790A Granular ACV/ACI -> Custom")
-                                    .color(pal.accent_fg()),
-                            )
-                            .on_hover_text(
-                                "Populate Custom Editable Table with granular Fluke 5790A ACV & ACI frequency flatness points across all ranges",
-                            )
-                            .clicked()
-                        {
-                            app.config.custom_points = default_editable_points_for_5790a_ac(
-                                is_datron,
-                                app.config.calibrator_family,
-                                has_5725a_amp,
-                            );
-                            app.config.point_profile = VerificationPointProfile::CustomTable;
-                        }
-                        if app.config.point_profile == VerificationPointProfile::CustomTable {
-                            if ui.button("Enable All").clicked() {
-                                for p in &mut app.config.custom_points {
-                                    p.enabled = true;
-                                }
+                        if show_5790a_btns {
+                            if ui
+                                .button(
+                                    RichText::new("Load 5790A ACV -> Custom")
+                                        .strong()
+                                        .color(pal.accent_fg()),
+                                )
+                                .on_hover_text(
+                                    "Populate Custom Editable Table with the spec-filtered 27-frequency x 46-pair Fluke 5790A ACV matrix",
+                                )
+                                .clicked()
+                            {
+                                app.config.custom_points = default_editable_points_for_5790a_acv(
+                                    app.config.calibrator_family,
+                                    has_5725a_amp,
+                                    use_5790a_input1,
+                                );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
                             }
-                            let hv_thr = pandora_core::HV_GATE_THRESHOLD_V as u32;
-                            if ui.button(format!("Disable > {hv_thr} V")).clicked() {
-                                for p in &mut app.config.custom_points {
-                                    if p.unit.eq_ignore_ascii_case("V")
-                                        && p.value.abs() > pandora_core::HV_GATE_THRESHOLD_V
-                                    {
-                                        p.enabled = false;
-                                    }
-                                }
+                            if ui
+                                .button(
+                                    RichText::new("Load 5790A Granular ACV/ACI -> Custom")
+                                        .color(pal.accent_fg()),
+                                )
+                                .on_hover_text(
+                                    "Populate Custom Editable Table with granular Fluke 5790A ACV & ACI frequency flatness points across all ranges",
+                                )
+                                .clicked()
+                            {
+                                app.config.custom_points = default_editable_points_for_5790a_ac(
+                                    is_datron,
+                                    app.config.calibrator_family,
+                                    has_5725a_amp,
+                                );
+                                app.config.point_profile = VerificationPointProfile::CustomTable;
+                            }
+                        }
+                        if app.config.point_profile == VerificationPointProfile::CustomTable
+                            && ui.button("Enable All").clicked()
+                        {
+                            for p in &mut app.config.custom_points {
+                                p.enabled = true;
                             }
                         }
                     });
@@ -6026,15 +6015,19 @@ impl SequencerPanel {
                                 .file_stem()
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("Pandora Spell");
-                            let text = export_pps_spell(spell_name, &app.config, &active_pts);
+                            let (text, exported_cnt) =
+                                pandora_core::pps::export_pps_spell_for_ial(
+                                    spell_name,
+                                    &app.config,
+                                    &active_pts,
+                                );
                             match std::fs::write(&path, text.as_bytes()) {
                                 Ok(()) => {
                                     app.protocol_pps_path_text = path.display().to_string();
                                     app.push_log(
                                         LogLevel::Success,
                                         format!(
-                                            "Exported .pps spell ({} steps) -> {}",
-                                            active_pts.len(),
+                                            "Exported .pps spell ({exported_cnt} active IAL steps + settings & uncertainty dataset) -> {}",
                                             path.display()
                                         ),
                                     );
@@ -6050,7 +6043,7 @@ impl SequencerPanel {
                         if ui
                             .button(RichText::new("Import .pps Spell").strong())
                             .on_hover_text(
-                                "Load a .pps Pandora Protocol Spell (text script or JSON) into the Custom Editable Table",
+                                "Load a .pps Pandora Protocol Spell (text script or JSON); merges subset points into more capable setups and restores saved settings & uncertainty dataset",
                             )
                             .clicked()
                         {
@@ -6063,8 +6056,15 @@ impl SequencerPanel {
                             {
                                 Ok(spell) => {
                                     let step_cnt = spell.points.len();
-                                    app.config.custom_points = spell.points;
+                                    let (merged_upd, merged_add) =
+                                        pandora_core::pps::merge_pps_subset_points(
+                                            &mut app.config.custom_points,
+                                            spell.points,
+                                        );
                                     app.config.point_profile = VerificationPointProfile::CustomTable;
+                                    if let Some(ref settings) = spell.app_settings {
+                                        settings.apply_to_config(&mut app.config);
+                                    }
                                     if let Some(cpre) = spell.calibrator_pre_commands {
                                         app.config.pre_run_calibrator_cmds = cpre;
                                     }
@@ -6082,7 +6082,7 @@ impl SequencerPanel {
                                     app.push_log(
                                         LogLevel::Success,
                                         format!(
-                                            "Imported .pps spell '{}' ({step_cnt} steps) <- {}",
+                                            "Imported .pps spell '{}' ({step_cnt} steps: {merged_upd} updated, {merged_add} added) <- {}",
                                             spell.name,
                                             path.display()
                                         ),
@@ -7153,32 +7153,6 @@ impl SequencerPanel {
                                     } else {
                                         "Store adjusted range constants to EEPROM (CAL_RNG STORE)"
                                     },
-                                );
-                                let hv_applicable = app.config.enabled_functions.iter().any(|f| {
-                                    f.eq_ignore_ascii_case("DCV") || f.eq_ignore_ascii_case("ACV")
-                                });
-                                if !hv_applicable {
-                                    app.config.allow_hv_above_100v = false;
-                                }
-                                let hv_col = if app.config.allow_hv_above_100v {
-                                    pal.hv_danger
-                                } else {
-                                    pal.text_secondary
-                                };
-                                ui.add_enabled(
-                                    hv_applicable,
-                                    egui::Checkbox::new(
-                                        &mut app.config.allow_hv_above_100v,
-                                        RichText::new(format!(
-                                            "Unlock High-Voltage Output (> {} V up to 1100 V)",
-                                            pandora_core::HV_GATE_THRESHOLD_V as u32
-                                        ))
-                                        .strong()
-                                        .color(hv_col),
-                                    ),
-                                )
-                                .on_disabled_hover_text(
-                                    "Select DCV or ACV in Calibration Parameters to enable High-Voltage Output unlock.",
                                 );
                             }
                         });

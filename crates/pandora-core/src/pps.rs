@@ -7,6 +7,98 @@ use crate::protocol::{CalibratorFamily, EditableTestPoint, PointDetectorChoice, 
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
+/// One row in the `.pps` `[uncertainty]` dataset block below the main datapoints.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PpsUncertaintyRow {
+    pub function: String,
+    pub range_token: String,
+    pub value: f64,
+    pub unit: String,
+    #[serde(default)]
+    pub freq_hz: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_uncert_ppm: Option<f64>,
+}
+
+/// Serializable Calibration Parameters snapshot stored inside `.pps` spells so `.pps`
+/// replaces the legacy Saved Procedures store.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PpsAppSettings {
+    pub operation_mode: crate::OperationMode,
+    pub capture_stage: crate::protocol::CaptureStageMode,
+    pub nplc: f64,
+    pub readings_per_point: usize,
+    pub discard_first_readings: usize,
+    #[serde(default)]
+    pub global_soak_delay_secs: Option<f64>,
+    #[serde(default)]
+    pub post_gate_thermal_settle_secs: f64,
+    #[serde(default)]
+    pub allow_hv_above_100v: bool,
+    #[serde(default)]
+    pub enabled_functions: Vec<String>,
+    #[serde(default)]
+    pub pre_run_acal_3458a: crate::protocol::PreRunAcal3458A,
+    #[serde(default)]
+    pub cal_spec_interval: crate::manual_specs::CalInterval,
+    #[serde(default)]
+    pub meter_ref_tier: crate::manual_specs::Meter3458ARefTier,
+    #[serde(default)]
+    pub disciplined_transfer_mode: crate::DisciplinedTransferMode,
+    #[serde(default)]
+    pub disciplined_role_assignment: crate::DisciplinedRoleAssignment,
+    #[serde(default)]
+    pub samples_to_settle: crate::SamplesToSettleConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation_profile: Option<crate::live_eval::EvaluationProfile>,
+}
+
+impl PpsAppSettings {
+    pub fn from_config(cfg: &RunConfiguration) -> Self {
+        Self {
+            operation_mode: cfg.operation_mode,
+            capture_stage: cfg.capture_stage,
+            nplc: cfg.nplc,
+            readings_per_point: cfg.readings_per_point,
+            discard_first_readings: cfg.discard_first_readings,
+            global_soak_delay_secs: cfg.global_soak_delay_secs,
+            post_gate_thermal_settle_secs: cfg.post_gate_thermal_settle_secs,
+            allow_hv_above_100v: cfg.allow_hv_above_100v,
+            enabled_functions: cfg.enabled_functions.clone(),
+            pre_run_acal_3458a: cfg.pre_run_acal_3458a,
+            cal_spec_interval: cfg.cal_spec_interval,
+            meter_ref_tier: cfg.meter_ref_tier,
+            disciplined_transfer_mode: cfg.disciplined_transfer_mode,
+            disciplined_role_assignment: cfg.disciplined_role_assignment,
+            samples_to_settle: cfg.samples_to_settle,
+            evaluation_profile: cfg.evaluation_profile.clone(),
+        }
+    }
+
+    pub fn apply_to_config(&self, cfg: &mut RunConfiguration) {
+        cfg.operation_mode = self.operation_mode;
+        cfg.capture_stage = self.capture_stage;
+        cfg.nplc = self.nplc;
+        cfg.readings_per_point = self.readings_per_point;
+        cfg.discard_first_readings = self.discard_first_readings;
+        cfg.global_soak_delay_secs = self.global_soak_delay_secs;
+        cfg.post_gate_thermal_settle_secs = self.post_gate_thermal_settle_secs;
+        cfg.allow_hv_above_100v = self.allow_hv_above_100v;
+        if !self.enabled_functions.is_empty() {
+            cfg.enabled_functions = self.enabled_functions.clone();
+        }
+        cfg.pre_run_acal_3458a = self.pre_run_acal_3458a;
+        cfg.cal_spec_interval = self.cal_spec_interval;
+        cfg.meter_ref_tier = self.meter_ref_tier;
+        cfg.disciplined_transfer_mode = self.disciplined_transfer_mode;
+        cfg.disciplined_role_assignment = self.disciplined_role_assignment;
+        cfg.samples_to_settle = self.samples_to_settle;
+        if let Some(ref ep) = self.evaluation_profile {
+            cfg.evaluation_profile = Some(ep.clone());
+        }
+    }
+}
+
 /// Parsed representation of a `.pps` Pandora Protocol Spell file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedPpsSpell {
@@ -17,6 +109,10 @@ pub struct ParsedPpsSpell {
     pub meter_3458a_pre_commands: Option<String>,
     pub meter_5790a_pre_commands: Option<String>,
     pub global_soak_delay_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_settings: Option<PpsAppSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncertainty_rows: Vec<PpsUncertaintyRow>,
     pub points: Vec<EditableTestPoint>,
 }
 
@@ -376,6 +472,9 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
     let mut parallel_triggers: Vec<String> = Vec::new();
     let mut detector_override = PointDetectorChoice::Auto;
     let mut sense_mode = crate::protocol::SenseModeChoice::Auto;
+    let mut mil6010b_override: Option<pandora_instruments::Mil6010bConfig> = None;
+    let mut source_footprint_id: Option<String> = None;
+    let mut zero_null_action = crate::ZeroNullAction::None;
 
     for tok in tokens {
         let Some((raw_k, raw_v)) = tok.split_once('=') else {
@@ -472,6 +571,67 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
                     .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
                     .collect();
             }
+            "source" | "source_footprint" | "source_footprint_id" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                let s = s.trim().to_string();
+                source_footprint_id = if s.is_empty() || s.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(s)
+                };
+            }
+            "zero_null" | "zero_null_action" => {
+                let s = unquote_pps_str(raw_v).map_err(|e| format!("Line {line_no}: {e}"))?;
+                zero_null_action = match s.trim().to_ascii_lowercase().as_str() {
+                    "enable" | "capture" | "capture_and_apply" | "null" | "on" => {
+                        crate::ZeroNullAction::Enable
+                    }
+                    "disable" | "clear" | "off" => crate::ZeroNullAction::Disable,
+                    _ => crate::ZeroNullAction::None,
+                };
+            }
+            "dcc_rs" | "dcc_rs_ohms" => {
+                if let Some(v) = parse_opt_f64_field(raw_v, line_no, "dcc_rs")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .rs_ohms = v;
+                }
+            }
+            "dcc_rs_unc" | "dcc_rs_uncert_ppm" => {
+                if let Some(v) = parse_opt_f64_field(raw_v, line_no, "dcc_rs_unc")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .rs_uncert_ppm = v;
+                }
+            }
+            "dcc_ix" | "dcc_ix_ma" => {
+                if let Some(v) = parse_opt_f64_field(raw_v, line_no, "dcc_ix")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .ix_ma = v;
+                }
+            }
+            "dcc_rev_t" | "dcc_reversal_s" => {
+                if let Some(v) = parse_opt_usize_field(raw_v, line_no, "dcc_rev_t")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .reversal_time_secs = v as u32;
+                }
+            }
+            "dcc_meas_m" | "dcc_meas_count" => {
+                if let Some(v) = parse_opt_usize_field(raw_v, line_no, "dcc_meas_m")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .meas_count = v.max(1) as u32;
+                }
+            }
+            "dcc_stat_j" | "dcc_stat_count" => {
+                if let Some(v) = parse_opt_usize_field(raw_v, line_no, "dcc_stat_j")? {
+                    mil6010b_override
+                        .get_or_insert_with(pandora_instruments::Mil6010bConfig::default)
+                        .stat_count = v.max(1) as u32;
+                }
+            }
             other => {
                 return Err(format!(
                     "Line {line_no}: unknown STEP/POINT attribute `{other}`"
@@ -507,10 +667,126 @@ fn parse_step_tokens(tokens: &[String], line_no: usize) -> Result<EditableTestPo
         wiring_group: None,
         parallel_triggers,
         sense_mode,
-        mil6010b_override: None,
-        source_footprint_id: None,
-        zero_null_action: Default::default(),
+        mil6010b_override,
+        source_footprint_id,
+        zero_null_action,
     })
+}
+
+/// Filters `points` to ONLY points that are enabled and supported by the active IAL
+/// configuration (`config.calibrator_family`, `config.enabled_functions`, MIL 6010B, 5790A),
+/// ensuring exported `.pps` files contain zero disabled, hidden, or unsupported points.
+pub fn filter_points_for_ial_config(
+    config: &RunConfiguration,
+    points: &[EditableTestPoint],
+) -> Vec<EditableTestPoint> {
+    let fam = config.calibrator_family;
+    let is_res_only = fam.is_resistance_only();
+    let is_dcv_only = fam.is_dcv_only();
+    let is_ac_only = fam.is_ac_only();
+    let has_6010b = config.mil6010b_enabled;
+    let enabled_fns: Vec<String> = config
+        .enabled_functions
+        .iter()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .collect();
+
+    points
+        .iter()
+        .filter(|p| {
+            if !p.enabled {
+                return false;
+            }
+            let fc = p.function.trim().to_ascii_uppercase();
+            if fc == "GATE" || fc == "ACAL" {
+                return true;
+            }
+            if is_res_only
+                && !matches!(fc.as_str(), "OHM" | "OHM4W" | "OHM2W" | "RES2W" | "OHM-DCC")
+            {
+                return false;
+            }
+            if is_dcv_only && fc != "DCV" {
+                return false;
+            }
+            if is_ac_only && !matches!(fc.as_str(), "ACV" | "ACI" | "WBV") {
+                return false;
+            }
+            if fc == "OHM-DCC" && !has_6010b {
+                return false;
+            }
+            if !enabled_fns.is_empty() && !enabled_fns.iter().any(|ef| ef == &fc) {
+                return false;
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+/// Exports ONLY points supported and enabled by the active IAL configuration into `.pps`.
+pub fn export_pps_spell_for_ial(
+    name: &str,
+    config: &RunConfiguration,
+    points: &[EditableTestPoint],
+) -> (String, usize) {
+    let filtered = filter_points_for_ial_config(config, points);
+    let count = filtered.len();
+    (export_pps_spell(name, config, &filtered), count)
+}
+
+/// Performs a targeted subset merge of imported `.pps` points into an existing (possibly more
+/// capable) setup's `custom_points`: overwrites matching points by `(function, range_token, value, freq_hz)`
+/// and appends genuinely new points, preserving unrelated points intact.
+pub fn merge_pps_subset_points(
+    existing: &mut Vec<EditableTestPoint>,
+    imported: Vec<EditableTestPoint>,
+) -> (usize, usize) {
+    if existing.is_empty() {
+        let added = imported.len();
+        *existing = imported;
+        return (0, added);
+    }
+    let mut updated = 0usize;
+    let mut added = 0usize;
+    for pt in imported {
+        if let Some(slot) = existing.iter_mut().find(|e| {
+            e.function.eq_ignore_ascii_case(&pt.function)
+                && e.range_token.eq_ignore_ascii_case(&pt.range_token)
+                && (e.value - pt.value).abs() <= pt.value.abs().max(1.0) * 1e-9
+                && (e.freq_hz - pt.freq_hz).abs() <= 1e-6
+        }) {
+            *slot = pt;
+            updated += 1;
+        } else {
+            existing.push(pt);
+            added += 1;
+        }
+    }
+    (updated, added)
+}
+
+/// Hook for per-instrument default `.pps` files supplied by the operator.
+/// Looks for `<dir>/default_spells/<family>_<mode>.pps` or `<dir>/default_spells/<family>.pps`.
+pub fn load_default_pps_for_bench(
+    app_dir: &std::path::Path,
+    config: &RunConfiguration,
+) -> Option<ParsedPpsSpell> {
+    let fam_code = family_to_pps_code(config.calibrator_family);
+    let mode_code = format!("{:?}", config.operation_mode).to_ascii_lowercase();
+    let dir = app_dir.join("default_spells");
+    let candidates = [
+        dir.join(format!("{fam_code}_{mode_code}.pps")),
+        dir.join(format!("{fam_code}.pps")),
+    ];
+    for p in candidates {
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(spell) = parse_pps_spell(&raw) {
+                return Some(spell);
+            }
+        }
+    }
+    None
 }
 
 /// Exports `points` and run header settings into a human-editable `.pps` Pandora Protocol Spell script.
@@ -626,7 +902,69 @@ pub fn export_pps_spell(
         if p.sense_mode != crate::protocol::SenseModeChoice::Auto {
             let _ = write!(out, " sense={}", p.sense_mode.short_code());
         }
+        if let Some(ref src_fp) = p.source_footprint_id {
+            if !src_fp.trim().is_empty() {
+                let _ = write!(out, " source={}", format_pps_atom(src_fp.trim()));
+            }
+        }
+        if p.zero_null_action != crate::ZeroNullAction::None {
+            let zn = match p.zero_null_action {
+                crate::ZeroNullAction::Enable => "enable",
+                crate::ZeroNullAction::Disable => "disable",
+                crate::ZeroNullAction::None => "none",
+            };
+            let _ = write!(out, " zero_null={zn}");
+        }
+        if let Some(ref dcc) = p.mil6010b_override {
+            let _ = write!(
+                out,
+                " dcc_rs={} dcc_rs_unc={} dcc_ix={} dcc_rev_t={} dcc_meas_m={} dcc_stat_j={}",
+                dcc.rs_ohms,
+                dcc.rs_uncert_ppm,
+                dcc.ix_ma,
+                dcc.reversal_time_secs,
+                dcc.meas_count,
+                dcc.stat_count
+            );
+        }
         let _ = writeln!(out);
+    }
+
+    // Export Calibration Parameters / App Settings block so `.pps` replaces legacy Saved Procedures.
+    if let Ok(settings_json) = serde_json::to_string(&PpsAppSettings::from_config(config)) {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[settings]");
+        let _ = writeln!(out, "app_settings_json = {}", quote_pps_str(&settings_json));
+    }
+
+    // Export Uncertainty Dataset block below main datapoints (preserving user customizations).
+    let unc_rows: Vec<&EditableTestPoint> = points
+        .iter()
+        .filter(|p| !p.is_gate_row() && !p.is_acal_gate_row())
+        .collect();
+    if !unc_rows.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "[uncertainty]");
+        let _ = writeln!(
+            out,
+            "# Uncertainty Dataset: UNCERTAINTY func=<FN> cal_range=<RNG> value=<VAL> unit=<U> freq_hz=<HZ> ref_uncert_ppm=<PPM|auto>"
+        );
+        for p in unc_rows {
+            let ru = p
+                .custom_ref_uncert_ppm
+                .map(|v| format!("{v}"))
+                .unwrap_or_else(|| "auto".to_string());
+            let _ = writeln!(
+                out,
+                "UNCERTAINTY func={} cal_range={} value={} unit={} freq_hz={} ref_uncert_ppm={}",
+                format_pps_atom(&p.function),
+                format_pps_atom(&p.range_token),
+                p.value,
+                format_pps_atom(&p.unit),
+                p.freq_hz,
+                ru
+            );
+        }
     }
 
     out
@@ -908,6 +1246,8 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
             meter_3458a_pre_commands: compat.meter_3458a_pre_commands,
             meter_5790a_pre_commands: compat.meter_5790a_pre_commands,
             global_soak_delay_secs: compat.global_soak_delay_secs,
+            app_settings: None,
+            uncertainty_rows: Vec::new(),
             points: compat.points,
         });
     }
@@ -919,7 +1259,9 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
     let mut meter_3458a_pre_commands: Option<String> = None;
     let mut meter_5790a_pre_commands: Option<String> = None;
     let mut global_soak_delay_secs: Option<f64> = None;
-    let mut points = Vec::new();
+    let mut app_settings: Option<PpsAppSettings> = None;
+    let mut uncertainty_rows: Vec<PpsUncertaintyRow> = Vec::new();
+    let mut points: Vec<EditableTestPoint> = Vec::new();
     let mut saw_directive = false;
     let mut pending_gate: Option<String> = None;
     let mut active_parallel: Vec<String> = Vec::new();
@@ -938,6 +1280,8 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
             || lower == "[header]"
             || lower == "[steps]"
             || lower == "[points]"
+            || lower == "[settings]"
+            || lower == "[uncertainty]"
         {
             continue;
         }
@@ -978,6 +1322,56 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
                     .map(|s| s.trim().trim_matches('"').to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
+            }
+            continue;
+        }
+        if first_word.eq_ignore_ascii_case("UNCERTAINTY") {
+            let rest = without_comment[first_word_end..].trim();
+            if let Ok(tokens) = tokenize_step_fields(rest) {
+                let mut u_fn = String::new();
+                let mut u_rng = String::new();
+                let mut u_val = 0.0_f64;
+                let mut u_unit = String::new();
+                let mut u_freq = 0.0_f64;
+                let mut u_ppm: Option<f64> = None;
+                for tok in &tokens {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "func" => u_fn = unquote_pps_str(v).unwrap_or_default(),
+                            "cal_range" => u_rng = unquote_pps_str(v).unwrap_or_default(),
+                            "value" => u_val = v.trim().parse().unwrap_or(0.0),
+                            "unit" => u_unit = unquote_pps_str(v).unwrap_or_default(),
+                            "freq_hz" => u_freq = v.trim().parse().unwrap_or(0.0),
+                            "ref_uncert_ppm" => {
+                                u_ppm = parse_opt_f64_field(v, line_no, "ref_uncert_ppm")
+                                    .unwrap_or(None);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !u_fn.is_empty() {
+                    if let Some(ppm) = u_ppm {
+                        if let Some(pt) = points.iter_mut().find(|p| {
+                            p.function.eq_ignore_ascii_case(&u_fn)
+                                && p.range_token.eq_ignore_ascii_case(&u_rng)
+                                && (p.value - u_val).abs() <= u_val.abs().max(1.0) * 1e-9
+                                && (p.freq_hz - u_freq).abs() <= 1e-6
+                        }) {
+                            if pt.custom_ref_uncert_ppm.is_none() {
+                                pt.custom_ref_uncert_ppm = Some(ppm);
+                            }
+                        }
+                    }
+                    uncertainty_rows.push(PpsUncertaintyRow {
+                        function: u_fn,
+                        range_token: u_rng,
+                        value: u_val,
+                        unit: u_unit,
+                        freq_hz: u_freq,
+                        ref_uncert_ppm: u_ppm,
+                    });
+                }
             }
             continue;
         }
@@ -1032,6 +1426,11 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
             "global_soak_s" | "global_soak_delay_secs" => {
                 global_soak_delay_secs = parse_opt_f64_field(raw_v, line_no, "global_soak_s")?;
             }
+            "app_settings_json" => {
+                if let Ok(parsed_settings) = serde_json::from_str::<PpsAppSettings>(&val_str) {
+                    app_settings = Some(parsed_settings);
+                }
+            }
             other => {
                 return Err(format!(
                     "Line {line_no}: unrecognized `.pps` header key `{other}`"
@@ -1055,6 +1454,8 @@ pub fn parse_pps_spell(text: &str) -> Result<ParsedPpsSpell, String> {
         meter_3458a_pre_commands,
         meter_5790a_pre_commands,
         global_soak_delay_secs,
+        app_settings,
+        uncertainty_rows,
         points,
     })
 }

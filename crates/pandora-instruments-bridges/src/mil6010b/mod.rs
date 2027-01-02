@@ -598,8 +598,8 @@ pub fn compute_bridge_values(raw_value: f64, cfg: &Mil6010bConfig) -> (f64, f64,
 }
 
 /// Minimum interval between IEEE-488 serial-poll (`read_stb`) operations on physical MIL 6010B
-/// hardware. The MIL 6010B is a slow DCC bridge and does not benefit from faster polling.
-pub const MIL6010B_MIN_SPOLL_PERIOD: Duration = Duration::from_millis(100);
+/// hardware. The MIL 6010B is a slow DCC bridge; 1000 ms pacing prevents bus congestion.
+pub const MIL6010B_MIN_SPOLL_PERIOD: Duration = Duration::from_millis(1000);
 
 /// High-level driver for the MIL 6010B Direct Current Comparator Resistance Bridge.
 pub struct Mil6010bDriver {
@@ -902,7 +902,14 @@ impl Mil6010bDriver {
 
         for _ in 0..32 {
             let deadline = std::time::Instant::now() + per_msg_tmo;
-            let _stb = self.wait_for_stb(MIL6010B_MIN_SPOLL_PERIOD, deadline);
+            if let Some(stb) = self.wait_for_stb(MIL6010B_MIN_SPOLL_PERIOD, deadline) {
+                // On unexpected/error non-zero STB (outside normal measurement message codes
+                // 65='A'/header, 67='#', 68='&', 80='R', 81='S'), query `Q` immediately to
+                // surface any `E<cmd><num>` bridge error state.
+                if stb != 0 && !matches!(stb, 65 | 67 | 68 | 80 | 81) {
+                    let _ = self.query_status()?;
+                }
+            }
 
             raw = self.link.read_to_eoi(per_msg_tmo)?;
             let trimmed = raw.trim();
@@ -1340,7 +1347,7 @@ mod tests {
             }
         }
 
-        assert_eq!(MIL6010B_MIN_SPOLL_PERIOD, Duration::from_millis(100));
+        assert_eq!(MIL6010B_MIN_SPOLL_PERIOD, Duration::from_millis(1000));
         let mut drv = Mil6010bDriver::new(Box::new(HardwareTargetSession {
             ep: EndpointConfig::default_calibrator_visa(),
         }));
@@ -1349,8 +1356,8 @@ mod tests {
         assert_eq!(drv.spoll_paced().unwrap(), 67);
         let elapsed = t0.elapsed();
         assert!(
-            elapsed >= Duration::from_millis(95),
-            "expected >= 100 ms spacing between consecutive hardware Spolls, got {elapsed:?}"
+            elapsed >= Duration::from_millis(950),
+            "expected >= 1000 ms spacing between consecutive hardware Spolls, got {elapsed:?}"
         );
     }
 

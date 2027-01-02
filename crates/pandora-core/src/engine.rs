@@ -5421,6 +5421,15 @@ impl EngineWorker {
         // Quick Check mode: same workflow as Basic Calibration with fast run-through
         // settings (1 NPLC, 2 samples, 0 reject, 0.5 s soak, settling auto-stop off).
         let mut config = config;
+        // Pre-Run HP 3458A ACAL (only on fresh run start, not mid-run network recovery resume).
+        if self.resume_completed_points == 0
+            && config.meter_3458a_enabled
+            && config.primary_dmm == crate::PrimaryReferenceDmm::Hp3458A
+        {
+            if let Some(kind) = config.pre_run_acal_3458a.to_acal_kind() {
+                self.run_3458a_acal_with_modal_and_history(&config, kind, "Pre-Run ACAL")?;
+            }
+        }
         if config.operation_mode == crate::OperationMode::QuickCheck {
             config.nplc = config.nplc.min(1.0);
             config.readings_per_point = config.readings_per_point.clamp(1, 2);
@@ -7589,9 +7598,42 @@ impl EngineWorker {
         let dyn_rows_len = dyn_rows.len();
         let mut prev_57xx_kept_live = false;
         for (row_idx, row) in dyn_rows.into_iter().enumerate() {
+            if row_idx < self.resume_completed_points {
+                if row_idx == 0 {
+                    self.log(
+                        LogLevel::Info,
+                        format!(
+                            "Resuming verification campaign after network recovery at point {}/{}.",
+                            self.resume_completed_points + 1,
+                            dyn_rows_len
+                        ),
+                    );
+                }
+                continue;
+            }
             let cur_next_is_freq_only = next_is_freq_only[row_idx];
             let has_more_rows = row_idx + 1 < dyn_rows_len;
             let func_code = row.func_code.as_str();
+            if func_code.eq_ignore_ascii_case("ACAL") {
+                let _ = fluke.standby();
+                let kind_up = row.range_token.to_ascii_uppercase();
+                let kind = if kind_up.contains("ALL") {
+                    AcalKind::All
+                } else if kind_up.contains("OHM") {
+                    AcalKind::Ohms
+                } else if kind_up.contains("AC") {
+                    AcalKind::Ac
+                } else {
+                    AcalKind::DcVolts
+                };
+                self.run_3458a_acal_with_modal_and_history(
+                    config,
+                    kind,
+                    "Test Points Editor ACAL Gate",
+                )?;
+                self.resume_completed_points = row_idx + 1;
+                continue;
+            }
             let unit_str = row.unit_str.as_str();
             let eff_samples = row
                 .samples_override
@@ -8092,8 +8134,30 @@ impl EngineWorker {
                         }
                     };
                     let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
-                    let count = eff_samples.max(1);
+                    // Test Points Editor `Meas M` (`mil6010b_override.meas_count`) takes priority
+                    // over Calibration Parameters global `readings_per_point`.
+                    let count = if let Some(ov) = &row.mil6010b_override {
+                        (ov.meas_count as usize).max(1)
+                    } else if bridge_cfg.meas_count > 0 {
+                        bridge_cfg.meas_count as usize
+                    } else {
+                        eff_samples.max(1)
+                    };
                     bridge_cfg.meas_count = count as u32;
+                    let rs_src_active = if let Some(rs_src) =
+                        config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                    {
+                        self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms)
+                            .map_err(|e| format!("DCC Rs source ({}) failed: {e}", rs_src.label))
+                    } else {
+                        Ok(false)
+                    };
+                    if let Err(err_s) = rs_src_active {
+                        let _ = fluke.standby();
+                        handle_point_err(self, fluke, point_counter, err_s, Vec::new())?;
+                        continue;
+                    }
+                    let rs_src_armed = rs_src_active.unwrap_or(false);
                     let run_started = Instant::now();
                     let mut acquired_rx_ohms: Vec<f64> = Vec::with_capacity(count);
                     let mut last_uncert_ppm = pandora_instruments::compute_measurand_uncertainty(
@@ -8148,6 +8212,11 @@ impl EngineWorker {
                     })();
                     if bridge.live_state().measuring {
                         let _ = bridge.standby();
+                    }
+                    if rs_src_armed {
+                        if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                            self.standby_mil6010b_rs_source(rs_src);
+                        }
                     }
                     let _ = self
                         .ev_tx
@@ -9571,6 +9640,7 @@ impl EngineWorker {
                 let env_f = burst_env.into_fields();
                 let idx = *point_counter;
                 *point_counter += 1;
+                self.resume_completed_points = row_idx + 1;
                 self.emit_point(RangePointResult {
                     index: idx,
                     completed_at: Utc::now(),
@@ -9846,10 +9916,324 @@ impl EngineWorker {
             || self.reset_epoch.load(Ordering::SeqCst) != self.active_epoch
     }
 
+    /// Connects to and programs a secondary resistance-sourcing instrument serving as the MIL 6010B
+    /// DCC Bridge `Rs` reference standard (e.g., Fluke 5720A as `Rs` + Fluke 5450A as `Rx`).
+    fn program_mil6010b_rs_source(
+        &mut self,
+        rs_src: &crate::protocol::Mil6010bRsSourceConfig,
+        rs_ohms: f64,
+    ) -> Result<bool, String> {
+        if !rs_src.enabled || !rs_ohms.is_finite() || rs_ohms <= 0.0 {
+            return Ok(false);
+        }
+        let tgt = rs_src.endpoint.format_bus_target(
+            if rs_src.label.is_empty() {
+                "DCC Rs Source"
+            } else {
+                &rs_src.label
+            },
+            false,
+        );
+        let mut sess = self
+            .hub
+            .open_session_with_timeout(
+                &tgt,
+                rs_src.endpoint.clone(),
+                WriteGateMode::VerificationOutput {
+                    allow_hv_above_42v: false,
+                },
+                Duration::from_secs(10),
+            )
+            .map_err(|e| format!("connect failed on {}: {e}", rs_src.endpoint.bus_summary()))?;
+        match rs_src.family {
+            CalibratorFamily::Fluke5450A => {
+                let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess);
+                f5450
+                    .select_resistance(rs_ohms)
+                    .map_err(|e| format!("Fluke 5450A Rs select {rs_ohms} Ω failed: {e}"))?;
+            }
+            CalibratorFamily::Datron4708 | CalibratorFamily::Datron4808 => {
+                let mut datron =
+                    Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(10));
+                let mag = rs_ohms.abs();
+                let range_code = if mag <= 15.0 {
+                    1
+                } else if mag <= 150.0 {
+                    2
+                } else if mag <= 1.5e3 {
+                    3
+                } else if mag <= 15.0e3 {
+                    4
+                } else if mag <= 150.0e3 {
+                    5
+                } else if mag <= 1.5e6 {
+                    6
+                } else {
+                    7
+                };
+                let req = pandora_instruments::datron4708::DatronOutputRequest {
+                    function: pandora_instruments::datron4708::DatronFunction::Resistance,
+                    range_code,
+                    amplitude: None,
+                    cardinal: Some(if mag <= 1e-12 { 0 } else { 1 }),
+                    frequency_hz: None,
+                    remote_sense: true,
+                    remote_guard: false,
+                    override_hv_delay: false,
+                    engage_output: true,
+                };
+                datron
+                    .program_and_verify_output(&req)
+                    .map_err(|e| format!("Datron Rs output {rs_ohms} Ω failed: {e}"))?;
+            }
+            _ => {
+                // Fluke 5700A / 5720A / 5730A
+                let mut fluke = Fluke5700Driver::new(sess);
+                fluke
+                    .program_and_verify_output(
+                        CalFunction::Resistance4W,
+                        rs_ohms,
+                        0.0,
+                        true,
+                        false,
+                        false,
+                    )
+                    .map_err(|e| format!("Fluke 57xx Rs output {rs_ohms} Ω failed: {e}"))?;
+                fluke
+                    .operate()
+                    .map_err(|e| format!("Fluke 57xx Rs operate failed: {e}"))?;
+            }
+        }
+        let is_sim = matches!(rs_src.endpoint, EndpointConfig::Simulated { .. });
+        if !is_sim {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        self.log(
+            LogLevel::Info,
+            format!(
+                "Dual-source DCC: programmed Rs standard {} ({:?}) to {} Ω.",
+                rs_src.label, rs_src.family, rs_ohms
+            ),
+        );
+        Ok(true)
+    }
+
+    /// Places the optional secondary MIL 6010B `Rs` resistance source back into safe standby/open.
+    fn standby_mil6010b_rs_source(&mut self, rs_src: &crate::protocol::Mil6010bRsSourceConfig) {
+        let tgt = rs_src.endpoint.format_bus_target("DCC Rs Source", false);
+        let Ok(mut sess) = self.hub.open_session_with_timeout(
+            &tgt,
+            rs_src.endpoint.clone(),
+            WriteGateMode::VerificationOutput {
+                allow_hv_above_42v: false,
+            },
+            Duration::from_secs(6),
+        ) else {
+            return;
+        };
+        match rs_src.family {
+            CalibratorFamily::Fluke5450A => {
+                let mut f5450 = pandora_instruments::Fluke5450aDriver::new(&mut *sess);
+                let _ = f5450.select_open();
+            }
+            CalibratorFamily::Datron4708 | CalibratorFamily::Datron4808 => {
+                let mut datron = Datron4708Driver::with_timeout(&mut *sess, Duration::from_secs(6));
+                let _ = datron.standby();
+            }
+            _ => {
+                let mut fluke = Fluke5700Driver::new(sess);
+                let _ = fluke.standby();
+            }
+        }
+    }
+
+    /// Runs an HP 3458A Auto-Calibration (`ACAL DCV`, `ACAL AC`, `ACAL OHMS`, or `ACAL ALL`)
+    /// with a live long-operation wait modal (`EngineEvent::ServiceOperationProgress`), checks
+    /// the error queue, and appends captured `CAL?` constants into the shared `Pandora-3458A`
+    /// `cal72_logs/` history CSV when present in the same directory with matching GPIB endpoint.
+    fn run_3458a_acal_with_modal_and_history(
+        &mut self,
+        config: &RunConfiguration,
+        kind: AcalKind,
+        context: &str,
+    ) -> Result<(), CampaignAbort> {
+        let is_sim = matches!(config.meter_endpoint, EndpointConfig::Simulated { .. });
+        let (kind_lbl, est_secs) = match kind {
+            AcalKind::DcVolts => ("DCV", if is_sim { 2 } else { 75 }),
+            AcalKind::Ac => ("AC", if is_sim { 2 } else { 150 }),
+            AcalKind::Ohms => ("OHMS", if is_sim { 2 } else { 120 }),
+            AcalKind::All => ("ALL", if is_sim { 3 } else { 660 }),
+        };
+        let op_title = format!("HP 3458A {context} (ACAL {kind_lbl}) — Please wait");
+        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+            operation: op_title.clone(),
+            elapsed_secs: 0,
+            estimated_total_secs: est_secs,
+            active: true,
+        });
+        self.emit_phase(
+            Some(CalibrationPhase::PerformanceVerification),
+            &format!("Executing HP 3458A ACAL {kind_lbl} ({context})..."),
+            0.05,
+            true,
+        );
+        let t0 = Instant::now();
+        let dmm_tgt = config.meter_endpoint.format_bus_target("HP 3458A", true);
+        let tmo = config.io_timeout();
+        let stop_ref = Arc::clone(&self.emergency_stop);
+        let res = (|| -> Result<(f64, Vec<String>), String> {
+            let sess = self
+                .hub
+                .open_session_with_timeout(
+                    &dmm_tgt,
+                    config.meter_endpoint.clone(),
+                    WriteGateMode::VerificationOutput {
+                        allow_hv_above_42v: false,
+                    },
+                    tmo,
+                )
+                .map_err(|e| format!("HP 3458A connect failed for ACAL {kind_lbl}: {e}"))?;
+            let mut dmm = Hp3458ADriver::new(sess).with_io_timeout(tmo);
+            let temp_c = dmm
+                .run_acal_cancellable(kind, || stop_ref.load(Ordering::SeqCst))
+                .map_err(|e| format!("HP 3458A ACAL {kind_lbl} failed: {e}"))?;
+            let errs: Vec<String> = dmm
+                .drain_errors()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(code, msg)| format!("{code}: {msg}"))
+                .collect();
+
+            // Capture key CAL? constants and append to shared Pandora-3458A ACAL history if present.
+            let cal72 = dmm.query_cal_constant(72, None).ok();
+            let cal73 = dmm.query_cal_constant(73, None).ok();
+            let cal_40k_ohm = dmm.query_cal_constant(1, Some(1)).ok();
+            let cal_7v_ref = dmm.query_cal_constant(2, Some(1)).ok();
+            let mut extra_constants = std::collections::BTreeMap::new();
+            if let Ok(v) = dmm.query_cal_constant(175, None) {
+                extra_constants.insert("CAL175".to_string(), v);
+            }
+            if let Ok(v) = dmm.query_cal_constant(176, None) {
+                extra_constants.insert("CAL176_ACAL_TEMP".to_string(), v);
+            }
+            if let Ok(v) = dmm.query_cal_constant(245, None) {
+                extra_constants.insert("CAL245".to_string(), v);
+            }
+            dmm.release_to_free_run();
+
+            if let Some(c72) = cal72 {
+                let cal72_dir =
+                    pandora_transport::resolve_app_path(std::path::Path::new("cal72_logs"));
+                if cal72_dir.exists() {
+                    let target_csv =
+                        Self::find_matching_cal72_history_csv(&cal72_dir, &config.meter_endpoint);
+                    let sample = crate::cal72_monitor::Cal72Sample {
+                        timestamp_utc: Utc::now(),
+                        elapsed_hours: 0.0,
+                        slot_id: config.meter_endpoint.bus_summary(),
+                        meter_id: "HP 3458A".to_string(),
+                        event_kind: format!("ACAL_{kind_lbl}"),
+                        temp_c,
+                        temp_imputed: false,
+                        cal72: c72,
+                        cal72_ppm: 0.0,
+                        cal73,
+                        cal_40k_ohm,
+                        cal_7v_ref,
+                        calnum: None,
+                        dcv_mean_v: None,
+                        rms_noise_ppm: None,
+                        allan_dev_ppm: None,
+                        nplc1_vs_100_ppm: None,
+                        err_codes: errs.join("; "),
+                        extra_constants,
+                        env_temp_c: None,
+                        env_rh_pct: None,
+                        env_pressure_hpa: None,
+                        calstr: String::new(),
+                        annotation: Some(format!("Captured via Pandora Calibration ({context})")),
+                    };
+                    if let Err(e) = crate::cal72_monitor::append_sample_csv(&target_csv, &sample) {
+                        self.log(
+                            LogLevel::Warn,
+                            format!(
+                                "Shared 3458A ACAL history append skipped ({}): {e}",
+                                target_csv.display()
+                            ),
+                        );
+                    } else {
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "Appended HP 3458A ACAL {kind_lbl} constants (CAL?72={c72:.9}, TEMP={temp_c:.2} °C) to shared history {}",
+                                target_csv.display()
+                            ),
+                        );
+                    }
+                }
+            }
+            Ok((temp_c, errs))
+        })();
+
+        let _ = self.ev_tx.send(EngineEvent::ServiceOperationProgress {
+            operation: op_title,
+            elapsed_secs: t0.elapsed().as_secs(),
+            estimated_total_secs: est_secs,
+            active: false,
+        });
+
+        match res {
+            Ok((temp_c, errs)) => {
+                if errs.is_empty() {
+                    self.log(
+                        LogLevel::Success,
+                        format!(
+                            "HP 3458A {context} (ACAL {kind_lbl}) completed cleanly in {:.1} s at TEMP? = {temp_c:.2} °C (NO ERROR).",
+                            t0.elapsed().as_secs_f64()
+                        ),
+                    );
+                    Ok(())
+                } else {
+                    let msg =
+                        format!("HP 3458A {context} (ACAL {kind_lbl}) reported errors: {errs:?}");
+                    self.log(LogLevel::Error, msg.clone());
+                    Err(CampaignAbort::Error(msg))
+                }
+            }
+            Err(e) => {
+                self.log(LogLevel::Error, e.clone());
+                Err(CampaignAbort::Error(e))
+            }
+        }
+    }
+
+    /// Resolves the matching `Pandora-3458A` ACAL history CSV inside `cal72_logs/` when both apps
+    /// share the same directory and GPIB/endpoint settings match; falls back to `cal72_logs/shared_acal_3458a.csv`.
+    fn find_matching_cal72_history_csv(
+        cal72_dir: &std::path::Path,
+        meter_ep: &EndpointConfig,
+    ) -> std::path::PathBuf {
+        let ep_summary = meter_ep.bus_summary();
+        if let Ok(entries) = std::fs::read_dir(cal72_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")) {
+                    if let Ok(head) = std::fs::read_to_string(&p) {
+                        if head.lines().take(12).any(|l| l.contains(&ep_summary)) {
+                            return p;
+                        }
+                    }
+                }
+            }
+        }
+        cal72_dir.join("shared_acal_3458a.csv")
+    }
+
     fn check_abort_no_stby(&mut self) -> Result<(), CampaignAbort> {
         if self.is_aborted_flag_or_epoch() {
             return Err(CampaignAbort::EmergencyStop);
         }
+        let mut pending_manual = Vec::new();
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
                 EngineCommand::Shutdown => {
@@ -9861,10 +10245,40 @@ impl EngineWorker {
                     self.deferred_cmds.clear();
                     return Err(CampaignAbort::EmergencyStop);
                 }
+                EngineCommand::ManualBusCommand {
+                    endpoint,
+                    label,
+                    is_3458a,
+                    op,
+                    payload,
+                    allow_hv_above_100v,
+                } => {
+                    pending_manual.push((
+                        endpoint,
+                        label,
+                        is_3458a,
+                        op,
+                        payload,
+                        allow_hv_above_100v,
+                    ));
+                }
                 other => {
                     self.deferred_cmds.push_back(other);
                 }
             }
+        }
+        for (endpoint, label, is_3458a, op, payload, allow_hv_above_100v) in pending_manual {
+            self.execute_manual_bus_command(
+                0,
+                endpoint,
+                label,
+                is_3458a,
+                op,
+                payload,
+                WriteGateMode::InteractiveConsole {
+                    allow_hv_above_42v: allow_hv_above_100v,
+                },
+            );
         }
         Ok(())
     }
@@ -13464,15 +13878,39 @@ impl EngineWorker {
                         ))
                     })?;
                 let mut bridge = pandora_instruments::Mil6010bDriver::new(sess);
-                let nreads = pt
-                    .samples_override
-                    .unwrap_or(config.readings_per_point)
-                    .max(1);
+                // Test Points Editor `Meas M` (`mil6010b_override.meas_count`) takes priority
+                // over Calibration Parameters global `readings_per_point`.
+                let nreads = if let Some(ov) = &pt.mil6010b_override {
+                    (ov.meas_count as usize).max(1)
+                } else if bridge_cfg.meas_count > 0 {
+                    bridge_cfg.meas_count as usize
+                } else {
+                    pt.samples_override
+                        .unwrap_or(config.readings_per_point)
+                        .max(1)
+                };
                 let discard = pt
                     .reject_override
                     .unwrap_or(config.discard_first_readings)
                     .min(nreads.saturating_sub(1));
                 bridge_cfg.meas_count = nreads as u32;
+                let rs_src_armed = if let Some(rs_src) =
+                    config.mil6010b_rs_source.as_ref().filter(|s| s.enabled)
+                {
+                    match self.program_mil6010b_rs_source(rs_src, bridge_cfg.rs_ohms) {
+                        Ok(armed) => armed,
+                        Err(e) => {
+                            let _ = f5450.select_open();
+                            release_5450_dmm(&mut dmm);
+                            return Err(CampaignAbort::Error(format!(
+                                "DCC Rs source ({}) failed: {e}",
+                                rs_src.label
+                            )));
+                        }
+                    }
+                } else {
+                    false
+                };
                 let spec_ppm = if is_short {
                     10.0
                 } else {
@@ -13533,6 +13971,11 @@ impl EngineWorker {
                     Ok(())
                 })();
                 let _ = bridge.standby();
+                if rs_src_armed {
+                    if let Some(rs_src) = config.mil6010b_rs_source.as_ref() {
+                        self.standby_mil6010b_rs_source(rs_src);
+                    }
+                }
                 let _ = self
                     .ev_tx
                     .send(EngineEvent::Mil6010bState(bridge.live_state().clone()));
@@ -15070,6 +15513,7 @@ impl EngineWorker {
             ManualBusOp::Write => format!("WRITE: {}", payload.trim()),
             ManualBusOp::Read => "READ (to EOI)".to_string(),
             ManualBusOp::Query => payload.trim().to_string(),
+            ManualBusOp::SerialPoll => "SPOLL (IEEE-488 Serial Poll)".to_string(),
         };
 
         let reply = match self.hub.open_session_with_timeout(
@@ -15088,6 +15532,17 @@ impl EngineWorker {
                     ManualBusOp::Read => sess
                         .read_to_eoi(io_timeout)
                         .map(|s| s.trim().to_string())
+                        .map_err(|e| e.to_string()),
+                    ManualBusOp::SerialPoll => sess
+                        .read_stb()
+                        .map(|stb| {
+                            format!(
+                                "STB = 0x{stb:02X} ({stb}) [MAV={} ESB={} RQS={}]",
+                                (stb >> 4) & 1,
+                                (stb >> 5) & 1,
+                                (stb >> 6) & 1
+                            )
+                        })
                         .map_err(|e| e.to_string()),
                     ManualBusOp::Query => {
                         if is_3458a {
@@ -20287,6 +20742,19 @@ impl EngineWorker {
             };
 
             for (idx, (pt, row_ovr)) in filtered.into_iter().enumerate() {
+                if idx < self.resume_completed_points {
+                    if idx == 0 {
+                        self.log(
+                            LogLevel::Info,
+                            format!(
+                                "Resuming Datron campaign after network recovery at point {}/{}.",
+                                self.resume_completed_points + 1,
+                                total_filtered
+                            ),
+                        );
+                    }
+                    continue;
+                }
                 let cur_next_is_freq_only = datron_next_is_freq_only[idx];
                 let has_more_datron_pts = idx + 1 < total_filtered;
                 if self.check_abort_no_stby().is_err() {

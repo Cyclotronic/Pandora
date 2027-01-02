@@ -684,6 +684,71 @@ impl EditableTestPoint {
         self.function.trim().eq_ignore_ascii_case("GATE")
     }
 
+    /// Returns `true` when this protocol row is an explicit mid-sequence `ACAL` gate row.
+    pub fn is_acal_gate_row(&self) -> bool {
+        self.function.trim().eq_ignore_ascii_case("ACAL")
+    }
+
+    /// Constructs a mid-sequence `ACAL` gate row for the Test Points Editor.
+    pub fn acal_gate_row(mode: &str, group_tag: &str) -> Self {
+        let mode_up = mode.trim().to_ascii_uppercase();
+        let norm_mode = match mode_up.as_str() {
+            "DCV" | "AC" | "ALL" | "OHMS" => mode_up,
+            _ => "DCV".to_string(),
+        };
+        let range_token = if group_tag.trim().is_empty() {
+            format!("ACAL:{norm_mode}")
+        } else {
+            format!("ACAL:{norm_mode}:{}", group_tag.trim().to_ascii_uppercase())
+        };
+        Self {
+            enabled: true,
+            function: "ACAL".to_string(),
+            range_token,
+            value: 0.0,
+            unit: String::new(),
+            freq_hz: 0.0,
+            range_lock_from: None,
+            custom_ref_uncert_ppm: None,
+            dmm_range_override: None,
+            samples_override: None,
+            reject_override: None,
+            nplc_override: None,
+            aper_override: None,
+            soak_delay_secs: None,
+            detector_override: PointDetectorChoice::Auto,
+            max_retries: default_point_retries(),
+            gate_before: Some(format!("ACAL {norm_mode}")),
+            wiring_group: None,
+            parallel_triggers: Vec::new(),
+            sense_mode: SenseModeChoice::Auto,
+            mil6010b_override: None,
+            source_footprint_id: None,
+            zero_null_action: Default::default(),
+        }
+    }
+
+    /// Parses the requested HP 3458A `AcalKind` from an `ACAL` gate row's `range_token` or `gate_before`.
+    pub fn parse_acal_kind(&self) -> pandora_instruments::hp3458a::AcalKind {
+        let src = format!(
+            "{} {}",
+            self.range_token.to_ascii_uppercase(),
+            self.gate_before
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_uppercase()
+        );
+        if src.contains("ALL") {
+            pandora_instruments::hp3458a::AcalKind::All
+        } else if src.contains("OHM") {
+            pandora_instruments::hp3458a::AcalKind::Ohms
+        } else if src.contains("ACV") || src.contains(":AC") || src.ends_with(" AC") {
+            pandora_instruments::hp3458a::AcalKind::Ac
+        } else {
+            pandora_instruments::hp3458a::AcalKind::DcVolts
+        }
+    }
+
     /// Returns `true` when this protocol row is an AC function (`ACV`, `ACI`, or `WBV`)
     /// where the HP 3458A uses `APER` (seconds) rather than `NPLC`.
     pub fn is_ac_function(&self) -> bool {
@@ -4256,6 +4321,10 @@ pub struct RunConfiguration {
     /// MIL 6010B DCC Resistance Bridge measurement setup (`Ix`, `T`, `Rs`, `Rx`, `M`, `J`).
     #[serde(default)]
     pub mil6010b_config: pandora_instruments::Mil6010bConfig,
+    /// Optional programmable secondary resistance source driving the MIL 6010B `Rs` reference input
+    /// in dual-source DCC setups (e.g., Fluke 5720A as `Rs` + Fluke 5450A as `Rx`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mil6010b_rs_source: Option<Mil6010bRsSourceConfig>,
     /// Option A UI toggle: also expose MIL 6010B as a Resistance Reference in the Main Sequencer
     /// alongside the dedicated DCC Bridge tab.
     #[serde(default)]
@@ -4263,6 +4332,13 @@ pub struct RunConfiguration {
     /// When `mil6010b_in_main_sequencer` is enabled, route resistance verification through MIL 6010B.
     #[serde(default)]
     pub use_mil6010b_for_ohms: bool,
+    /// Pre-run HP 3458A ACAL mode executed before starting main calibration points.
+    #[serde(default)]
+    pub pre_run_acal_3458a: PreRunAcal3458A,
+    /// When `true`, PDF certificates format deviation/spec/uncertainty columns in absolute SI units
+    /// matching the user's Results table toggle (`false` = relative ppm).
+    #[serde(default)]
+    pub report_show_abs_units: bool,
     /// Optional 0.8.x active multi-instrument bench setup (1..8+ footprints).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bench_setup: Option<pandora_instruments::ial::BenchSetup>,
@@ -4517,6 +4593,9 @@ impl Default for RunConfiguration {
             mil6010b_enabled: false,
             mil6010b_endpoint: None,
             mil6010b_config: pandora_instruments::Mil6010bConfig::default(),
+            mil6010b_rs_source: None,
+            pre_run_acal_3458a: PreRunAcal3458A::None,
+            report_show_abs_units: false,
             mil6010b_in_main_sequencer: false,
             use_mil6010b_for_ohms: false,
             bench_setup: None,
@@ -6262,6 +6341,61 @@ pub enum ManualBusOp {
     Write,
     Read,
     Query,
+    SerialPoll,
+}
+
+/// Pre-run HP 3458A Auto-Calibration (`ACAL`) selection before starting a calibration run.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreRunAcal3458A {
+    #[default]
+    None,
+    Dcv,
+    Ac,
+    All,
+}
+
+impl PreRunAcal3458A {
+    pub const ALL: [Self; 4] = [Self::None, Self::Dcv, Self::Ac, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None (run without ACAL)",
+            Self::Dcv => "DCV (ACAL DCV before run)",
+            Self::Ac => "AC (ACAL AC before run)",
+            Self::All => "ALL (ACAL ALL before run)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Dcv => "DCV",
+            Self::Ac => "AC",
+            Self::All => "ALL",
+        }
+    }
+
+    pub fn to_acal_kind(self) -> Option<pandora_instruments::hp3458a::AcalKind> {
+        match self {
+            Self::None => None,
+            Self::Dcv => Some(pandora_instruments::hp3458a::AcalKind::DcVolts),
+            Self::Ac => Some(pandora_instruments::hp3458a::AcalKind::Ac),
+            Self::All => Some(pandora_instruments::hp3458a::AcalKind::All),
+        }
+    }
+}
+
+/// Optional secondary programmable resistance source serving as the MIL 6010B DCC Bridge
+/// reference standard (`Rs`) in dual-source DCC setups (e.g., Fluke 5720A as `Rs` + Fluke 5450A as `Rx`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Mil6010bRsSourceConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub family: CalibratorFamily,
+    pub endpoint: EndpointConfig,
+    #[serde(default)]
+    pub label: String,
 }
 
 /// Primary reference meter selection for `DUT Linearity` and `DUT AC Flatness` sweeps.

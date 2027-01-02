@@ -17,10 +17,10 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+const JETBRAINS_MONO_TTF: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
 
 fn load_embedded_mono_font(doc: &PdfDocumentReference) -> Result<IndirectFontRef, printpdf::Error> {
-    doc.add_external_font(std::io::Cursor::new(DEJAVU_SANS_MONO_TTF))
+    doc.add_external_font(std::io::Cursor::new(JETBRAINS_MONO_TTF))
 }
 
 /// Draws the approved vector Pandora mark ("Eye in the spark") on a `printpdf` layer at
@@ -181,7 +181,7 @@ const BOLD: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 fn mono_face() -> &'static owned_ttf_parser::Face<'static> {
     static FACE: std::sync::OnceLock<owned_ttf_parser::Face<'static>> = std::sync::OnceLock::new();
     FACE.get_or_init(|| {
-        owned_ttf_parser::Face::parse(DEJAVU_SANS_MONO_TTF, 0).expect("bundled mono font")
+        owned_ttf_parser::Face::parse(JETBRAINS_MONO_TTF, 0).expect("bundled mono font")
     })
 }
 
@@ -1391,21 +1391,22 @@ fn generate_stage_pdf_report_inner(
                     r.format_uut_and_standard(stats, false)
                 };
 
+                let show_abs = config.report_show_abs_units;
                 let (rel_dev, dmm_unc, uut_spec, tot_unc, pct, tur) = if is_skipped_row {
                     (
                         "—".to_string(),
                         "—".to_string(),
-                        r.format_uut_spec_with_unit(stats, false),
+                        r.format_uut_spec_with_unit(stats, show_abs),
                         "—".to_string(),
                         "—".to_string(),
                         "—".to_string(),
                     )
                 } else {
                     (
-                        r.format_error_with_unit(stats, false),
-                        r.format_dmm_unc_with_unit(stats, false),
-                        r.format_uut_spec_with_unit(stats, false),
-                        r.format_total_unc_with_unit(stats, false),
+                        r.format_error_with_unit(stats, show_abs),
+                        r.format_dmm_unc_with_unit(stats, show_abs),
+                        r.format_uut_spec_with_unit(stats, show_abs),
+                        r.format_total_unc_with_unit(stats, show_abs),
                         format!("{pct_val:+.1}%"),
                         r.stage_tur(stats)
                             .or(r.tur)
@@ -4995,7 +4996,10 @@ mod tests {
                             .nth(1)
                             .unwrap()
                             .trim_matches(['<', '>']);
-                        assert_eq!(dest.len(), 4);
+                        assert!(
+                            (4..=8).contains(&dest.len()),
+                            "unexpected CMap hex destination length for <{dest}>"
+                        );
                         assert!(char::from_u32(u32::from_str_radix(dest, 16).unwrap()).is_some());
                         remaining -= 1;
                     }

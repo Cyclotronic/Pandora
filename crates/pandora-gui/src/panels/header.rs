@@ -1224,8 +1224,13 @@ impl HeaderPanel {
         (n > 0).then_some(sum / (n as f64))
     }
 
+    /// Maximum relative deviation (in ppm) shown inline in status monitor readouts.
+    /// Near-zero points and deviations exceeding 10,000 ppm hide the relative ppm suffix.
+    const LIVE_STAT_MAX_INLINE_PPM: f64 = 10_000.0;
+
     /// Formats a burst statistic (`MEAN`, `MIN`, `MAX`, `MEDIAN`) in both absolute SI units and ppm
-    /// with meaningless trailing zeros removed.
+    /// with meaningless trailing zeros removed. Hides relative ppm for near-zero points or when
+    /// `|ppm| > 10,000`.
     pub(crate) fn format_live_stat_abs_and_ppm(
         val: f64,
         nom_opt: Option<f64>,
@@ -1238,25 +1243,30 @@ impl HeaderPanel {
         ));
         if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
             let ppm = ((val - nom) / nom.abs()) * 1e6;
-            if ppm.is_finite() {
+            if ppm.is_finite() && ppm.abs() <= Self::LIVE_STAT_MAX_INLINE_PPM {
                 let sign = if ppm >= 0.0 { "+" } else { "" };
                 return format!("{abs_s} ({sign}{} ppm)", format_compact_decimal(ppm, 2));
             }
         } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
-            let ppm_fs = (val / rng) * 1e6;
-            if ppm_fs.is_finite() {
-                let sign = if ppm_fs >= 0.0 { "+" } else { "" };
-                return format!(
-                    "{abs_s} ({sign}{} ppm FS)",
-                    format_compact_decimal(ppm_fs, 2)
-                );
+            // Near-zero nominal (e.g. 0 V / 0 Ω): hide relative ppm suffix for clean absolute readout.
+            let is_near_zero_nom = nom_opt.is_some_and(|n| !n.is_finite() || n.abs() <= 1e-12);
+            if !is_near_zero_nom {
+                let ppm_fs = (val / rng) * 1e6;
+                if ppm_fs.is_finite() && ppm_fs.abs() <= Self::LIVE_STAT_MAX_INLINE_PPM {
+                    let sign = if ppm_fs >= 0.0 { "+" } else { "" };
+                    return format!(
+                        "{abs_s} ({sign}{} ppm FS)",
+                        format_compact_decimal(ppm_fs, 2)
+                    );
+                }
             }
         }
         abs_s
     }
 
     /// Formats the burst sample standard deviation in both absolute SI units and ppm
-    /// with meaningless trailing zeros removed.
+    /// with meaningless trailing zeros removed. Hides relative ppm for near-zero points or when
+    /// `|ppm| > 10,000`.
     pub(crate) fn format_live_stddev_abs_and_ppm(
         sd: f64,
         nom_opt: Option<f64>,
@@ -1266,16 +1276,126 @@ impl HeaderPanel {
         let abs_s = Self::format_plus_minus_si(sd, unit_hint);
         if let Some(nom) = nom_opt.filter(|n| n.is_finite() && n.abs() > 1e-12) {
             let ppm = (sd / nom.abs()) * 1e6;
-            if ppm.is_finite() {
+            if ppm.is_finite() && ppm.abs() <= Self::LIVE_STAT_MAX_INLINE_PPM {
                 return format!("{abs_s} (±{} ppm)", format_compact_decimal(ppm, 2));
             }
         } else if let Some(rng) = range_si.filter(|r| r.is_finite() && *r > 1e-12) {
-            let ppm_fs = (sd / rng) * 1e6;
-            if ppm_fs.is_finite() {
-                return format!("{abs_s} (±{} ppm FS)", format_compact_decimal(ppm_fs, 2));
+            let is_near_zero_nom = nom_opt.is_some_and(|n| !n.is_finite() || n.abs() <= 1e-12);
+            if !is_near_zero_nom {
+                let ppm_fs = (sd / rng) * 1e6;
+                if ppm_fs.is_finite() && ppm_fs.abs() <= Self::LIVE_STAT_MAX_INLINE_PPM {
+                    return format!("{abs_s} (±{} ppm FS)", format_compact_decimal(ppm_fs, 2));
+                }
             }
         }
         abs_s
+    }
+
+    /// Renders a strictly fixed, evenly split 2-column VFD interior with a non-jittering vertical
+    /// separator down the exact center. Each column is clipped to its allocated rectangle so
+    /// changing readout text widths never shift columns or separators.
+    fn draw_fixed_two_col_vfd(
+        ui: &mut egui::Ui,
+        vfd: &VfdPalette,
+        gw: f32,
+        gh: f32,
+        left_fn: impl FnOnce(&mut egui::Ui),
+        right_fn: impl FnOnce(&mut egui::Ui),
+    ) {
+        let (full_rect, _) = ui.allocate_exact_size(egui::vec2(gw, gh), egui::Sense::hover());
+        let parent_clip = ui.clip_rect();
+        let mid_x = full_rect.center().x.round();
+        let pad = 6.0_f32;
+        ui.painter().line_segment(
+            [
+                egui::pos2(mid_x, full_rect.top()),
+                egui::pos2(mid_x, full_rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, vfd.divider),
+        );
+        let left_rect = egui::Rect::from_min_max(
+            full_rect.min,
+            egui::pos2(
+                (mid_x - pad).max(full_rect.left() + 8.0),
+                full_rect.bottom(),
+            ),
+        );
+        let right_rect = egui::Rect::from_min_max(
+            egui::pos2((mid_x + pad).min(full_rect.right() - 8.0), full_rect.top()),
+            full_rect.max,
+        );
+        let mut left_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(left_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        left_ui.set_clip_rect(left_rect.intersect(parent_clip));
+        left_fn(&mut left_ui);
+
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(right_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+        );
+        right_ui.set_clip_rect(right_rect.intersect(parent_clip));
+        right_fn(&mut right_ui);
+    }
+
+    /// Renders a strictly fixed, evenly split 3-column VFD interior with two non-jittering
+    /// vertical separators at `1/3` and `2/3` of the display width.
+    fn draw_fixed_three_col_vfd(
+        ui: &mut egui::Ui,
+        vfd: &VfdPalette,
+        gw: f32,
+        gh: f32,
+        col1_fn: impl FnOnce(&mut egui::Ui),
+        col2_fn: impl FnOnce(&mut egui::Ui),
+        col3_fn: impl FnOnce(&mut egui::Ui),
+    ) {
+        let (full_rect, _) = ui.allocate_exact_size(egui::vec2(gw, gh), egui::Sense::hover());
+        let parent_clip = ui.clip_rect();
+        let x1 = (full_rect.left() + gw / 3.0).round();
+        let x2 = (full_rect.left() + (2.0 * gw) / 3.0).round();
+        let pad = 5.0_f32;
+        ui.painter().line_segment(
+            [
+                egui::pos2(x1, full_rect.top()),
+                egui::pos2(x1, full_rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, vfd.divider),
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(x2, full_rect.top()),
+                egui::pos2(x2, full_rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, vfd.divider),
+        );
+        let r1 = egui::Rect::from_min_max(
+            full_rect.min,
+            egui::pos2((x1 - pad).max(full_rect.left() + 8.0), full_rect.bottom()),
+        );
+        let r2 = egui::Rect::from_min_max(
+            egui::pos2((x1 + pad).min(x2 - pad), full_rect.top()),
+            egui::pos2((x2 - pad).max(x1 + pad), full_rect.bottom()),
+        );
+        let r3 = egui::Rect::from_min_max(
+            egui::pos2((x2 + pad).min(full_rect.right() - 8.0), full_rect.top()),
+            full_rect.max,
+        );
+        for (rect, f) in [
+            (r1, Box::new(col1_fn) as Box<dyn FnOnce(&mut egui::Ui)>),
+            (r2, Box::new(col2_fn)),
+            (r3, Box::new(col3_fn)),
+        ] {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            );
+            child.set_clip_rect(rect.intersect(parent_clip));
+            f(&mut child);
+        }
     }
 
     fn draw_vfd_aux_kv_compact(
@@ -1787,14 +1907,12 @@ impl HeaderPanel {
                                                 );
                                             });
                                         } else {
-                                            let left_pane_w = (gw * 0.58).floor();
-                                            let right_pane_w = (gw - left_pane_w - 14.0).max(90.0);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(left_pane_w, gh),
-                                                    egui::Layout::top_down(egui::Align::LEFT),
-                                                    |ui| {
+                                            Self::draw_fixed_two_col_vfd(
+                                                ui,
+                                                &vfd,
+                                                gw,
+                                                gh,
+                                                |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.0;
                                                         let disp_u =
                                                             pandora_instruments::units::display_unit_symbol(
@@ -1860,22 +1978,8 @@ impl HeaderPanel {
                                                             )
                                                             .truncate(),
                                                         );
-                                                    },
-                                                );
-
-                                                let (div_rect, _) = ui.allocate_exact_size(
-                                                    egui::vec2(2.0, gh),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().line_segment(
-                                                    [div_rect.center_top(), div_rect.center_bottom()],
-                                                    Stroke::new(1.0_f32, vfd.divider),
-                                                );
-
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(right_pane_w, gh),
-                                                    egui::Layout::top_down(egui::Align::LEFT),
-                                                    |ui| {
+                                                },
+                                                |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.5;
                                                         let human_range =
                                                             pandora_instruments::units::human_calibrator_range_label(
@@ -1952,9 +2056,8 @@ impl HeaderPanel {
                                                                 vfd.title_fg,
                                                             );
                                                         }
-                                                    },
-                                                );
-                                            });
+                                                },
+                                            );
                                         }
                                     });
 
@@ -2235,9 +2338,6 @@ impl HeaderPanel {
                                         let gh = glass_h - 14.2_f32;
                                         ui.set_min_size(egui::vec2(gw, gh));
                                         ui.set_max_size(egui::vec2(gw, gh));
-                                        let col1_w = (gw * 0.39).floor();
-                                        let col2_w = (gw * 0.27).floor();
-                                        let col3_w = (gw - col1_w - col2_w - 16.0).max(90.0);
                                         let nom_ratio = cfg.ratio_rx_over_rs();
                                         let (est_u_ppm, _) =
                                             pandora_instruments::compute_measurand_uncertainty(
@@ -2251,13 +2351,12 @@ impl HeaderPanel {
                                                     .unwrap_or(cfg.rx_nominal_ohms),
                                                 cfg.rs_uncert_ppm,
                                             );
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            // Col 1: Primary Rx Reading & Ratio
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(col1_w, gh),
-                                                egui::Layout::top_down(egui::Align::LEFT),
-                                                |ui| {
+                                        Self::draw_fixed_three_col_vfd(
+                                            ui,
+                                            &vfd,
+                                            gw,
+                                            gh,
+                                            |ui| {
                                                     ui.spacing_mut().item_spacing.y = 2.5;
                                                     let rdg_txt = if let Some(ref rdg) =
                                                         st.latest_reading
@@ -2350,19 +2449,6 @@ impl HeaderPanel {
                                                         );
                                                     }
                                                 },
-                                            );
-                                            let (div1, _) = ui.allocate_exact_size(
-                                                egui::vec2(2.0, gh),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().line_segment(
-                                                [div1.center_top(), div1.center_bottom()],
-                                                Stroke::new(1.0_f32, vfd.divider),
-                                            );
-                                            // Col 2: Ratio / Uncertainty / Spec (always shown)
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(col2_w, gh),
-                                                egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
                                                     ui.spacing_mut().item_spacing.y = 3.0;
                                                     let r_now = st
@@ -2404,19 +2490,6 @@ impl HeaderPanel {
                                                         vfd.tile_active_fg,
                                                     );
                                                 },
-                                            );
-                                            let (div2, _) = ui.allocate_exact_size(
-                                                egui::vec2(2.0, gh),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().line_segment(
-                                                [div2.center_top(), div2.center_bottom()],
-                                                Stroke::new(1.0_f32, vfd.divider),
-                                            );
-                                            // Col 3: Compact Statistics
-                                            ui.allocate_ui_with_layout(
-                                                egui::vec2(col3_w, gh),
-                                                egui::Layout::top_down(egui::Align::LEFT),
                                                 |ui| {
                                                     ui.spacing_mut().item_spacing.y = 0.5;
                                                     let fmt_s = |v: Option<f64>| match v {
@@ -2435,12 +2508,20 @@ impl HeaderPanel {
                                                         st.rolling_stdev_ohms,
                                                         st.rolling_stdev_ppm,
                                                     ) {
-                                                        (Some(sd_o), Some(sd_p)) => format!(
-                                                            "{} (±{} ppm)",
-                                                            Self::format_plus_minus_si(sd_o, "OHM"),
-                                                            format_compact_decimal(sd_p, 3)
-                                                        ),
-                                                        (Some(sd_o), None) => {
+                                                        (Some(sd_o), Some(sd_p))
+                                                            if sd_p.is_finite()
+                                                                && sd_p.abs()
+                                                                    <= Self::LIVE_STAT_MAX_INLINE_PPM =>
+                                                        {
+                                                            format!(
+                                                                "{} (±{} ppm)",
+                                                                Self::format_plus_minus_si(
+                                                                    sd_o, "OHM"
+                                                                ),
+                                                                format_compact_decimal(sd_p, 3)
+                                                            )
+                                                        }
+                                                        (Some(sd_o), _) => {
                                                             Self::format_plus_minus_si(sd_o, "OHM")
                                                         }
                                                         _ => "—".to_string(),
@@ -2481,8 +2562,7 @@ impl HeaderPanel {
                                                         vfd.secondary,
                                                     );
                                                 },
-                                            );
-                                        });
+                                        );
                                     });
                                 let tiles = [
                                     (
@@ -3139,18 +3219,13 @@ impl HeaderPanel {
                                                 } else {
                                                     None
                                                 };
-                                                let col1_w = (gw * 0.39).floor();
-                                                let col2_w = (gw * 0.27).floor();
-                                                let col3_w =
-                                                    (gw - col1_w - col2_w - 16.0).max(95.0);
 
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    // Column 1: Primary Reading & Aperture/Period
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col1_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                Self::draw_fixed_three_col_vfd(
+                                                    ui,
+                                                    &vfd,
+                                                    gw,
+                                                    gh,
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 2.5;
                                                             ui.add(
                                                                 egui::Label::new(
@@ -3194,23 +3269,8 @@ impl HeaderPanel {
                                                                     .truncate(),
                                                                 );
                                                             }
-                                                        },
-                                                    );
-
-                                                    let (div1, _) = ui.allocate_exact_size(
-                                                        egui::vec2(2.0, gh),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().line_segment(
-                                                        [div1.center_top(), div1.center_bottom()],
-                                                        Stroke::new(1.0_f32, vfd.divider),
-                                                    );
-
-                                                    // Column 2: Range, Uncertainty & Spec (ALWAYS shown)
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col2_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                    },
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 3.0;
                                                             Self::draw_vfd_aux_kv_compact(
                                                                 ui,
@@ -3248,23 +3308,8 @@ impl HeaderPanel {
                                                                 &spec_txt,
                                                                 vfd.tile_active_fg,
                                                             );
-                                                        },
-                                                    );
-
-                                                    let (div2, _) = ui.allocate_exact_size(
-                                                        egui::vec2(2.0, gh),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().line_segment(
-                                                        [div2.center_top(), div2.center_bottom()],
-                                                        Stroke::new(1.0_f32, vfd.divider),
-                                                    );
-
-                                                    // Column 3: Statistics (compressed spacing)
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col3_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                    },
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 0.5;
                                                             let (mean_s, med_s, sd_s, min_s, max_s) =
                                                                 if let Some((_, min_v, max_v, med_v, sd_opt)) =
@@ -3366,9 +3411,8 @@ impl HeaderPanel {
                                                                 &max_s,
                                                                 vfd.secondary,
                                                             );
-                                                        },
-                                                    );
-                                                });
+                                                    },
+                                                );
                                             }
                                         });
                                     let tiles = [
@@ -3610,10 +3654,6 @@ impl HeaderPanel {
                                                 } else {
                                                     None
                                                 };
-                                                let col1_w = (gw * 0.39).floor();
-                                                let col2_w = (gw * 0.27).floor();
-                                                let col3_w =
-                                                    (gw - col1_w - col2_w - 16.0).max(95.0);
                                                 let rng_disp = format!(
                                                     "{} {}",
                                                     pandora_instruments::units::format_trimmed_value(
@@ -3623,13 +3663,12 @@ impl HeaderPanel {
                                                     Self::unit_symbol_from_hint(unit_hint)
                                                 );
 
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                                    // Column 1: Primary Reading & Aperture/Period
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col1_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                Self::draw_fixed_three_col_vfd(
+                                                    ui,
+                                                    &vfd,
+                                                    gw,
+                                                    gh,
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 2.5;
                                                             ui.add(
                                                                 egui::Label::new(
@@ -3696,23 +3735,8 @@ impl HeaderPanel {
                                                                     .truncate(),
                                                                 );
                                                             }
-                                                        },
-                                                    );
-
-                                                    let (div1, _) = ui.allocate_exact_size(
-                                                        egui::vec2(2.0, gh),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().line_segment(
-                                                        [div1.center_top(), div1.center_bottom()],
-                                                        Stroke::new(1.0_f32, vfd.divider),
-                                                    );
-
-                                                    // Column 2: Range, Uncertainty & Spec (ALWAYS shown)
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col2_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                    },
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 3.0;
                                                             Self::draw_vfd_aux_kv_compact(
                                                                 ui,
@@ -3750,23 +3774,8 @@ impl HeaderPanel {
                                                                 &spec_txt,
                                                                 vfd.tile_active_fg,
                                                             );
-                                                        },
-                                                    );
-
-                                                    let (div2, _) = ui.allocate_exact_size(
-                                                        egui::vec2(2.0, gh),
-                                                        egui::Sense::hover(),
-                                                    );
-                                                    ui.painter().line_segment(
-                                                        [div2.center_top(), div2.center_bottom()],
-                                                        Stroke::new(1.0_f32, vfd.divider),
-                                                    );
-
-                                                    // Column 3: Statistics (compressed spacing)
-                                                    ui.allocate_ui_with_layout(
-                                                        egui::vec2(col3_w, gh),
-                                                        egui::Layout::top_down(egui::Align::LEFT),
-                                                        |ui| {
+                                                    },
+                                                    |ui| {
                                                             ui.spacing_mut().item_spacing.y = 0.5;
                                                             let (mean_s, med_s, sd_s, min_s, max_s) =
                                                                 if let Some((_, min_v, max_v, med_v, sd_opt)) =
@@ -3868,9 +3877,8 @@ impl HeaderPanel {
                                                                 &max_s,
                                                                 vfd.secondary,
                                                             );
-                                                        },
-                                                    );
-                                                });
+                                                    },
+                                                );
                                             }
                                         });
 
@@ -4180,15 +4188,12 @@ impl HeaderPanel {
                                                 );
                                             });
                                         } else {
-                                            let left_pane_w = (gw * 0.58).floor();
-                                            let right_pane_w =
-                                                (gw - left_pane_w - 14.0).max(90.0);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 6.0;
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(left_pane_w, gh),
-                                                    egui::Layout::top_down(egui::Align::LEFT),
-                                                    |ui| {
+                                            Self::draw_fixed_two_col_vfd(
+                                                ui,
+                                                &vfd,
+                                                gw,
+                                                gh,
+                                                |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.0;
                                                         let val_txt = trim_trailing_zeros_in_readout(
                                                             &format_metrology_reading(
@@ -4226,25 +4231,8 @@ impl HeaderPanel {
                                                             )
                                                             .truncate(),
                                                         );
-                                                    },
-                                                );
-
-                                                let (div_rect, _) = ui.allocate_exact_size(
-                                                    egui::vec2(2.0, gh),
-                                                    egui::Sense::hover(),
-                                                );
-                                                ui.painter().line_segment(
-                                                    [
-                                                        div_rect.center_top(),
-                                                        div_rect.center_bottom(),
-                                                    ],
-                                                    Stroke::new(1.0_f32, vfd.divider),
-                                                );
-
-                                                ui.allocate_ui_with_layout(
-                                                    egui::vec2(right_pane_w, gh),
-                                                    egui::Layout::top_down(egui::Align::LEFT),
-                                                    |ui| {
+                                                },
+                                                |ui| {
                                                         ui.spacing_mut().item_spacing.y = 3.5;
                                                         let rel_s = Self::format_relative_stat(
                                                             fs.latest_volts,
@@ -4304,9 +4292,8 @@ impl HeaderPanel {
                                                                 vfd.tile_active_fg,
                                                             );
                                                         }
-                                                    },
-                                                );
-                                            });
+                                                },
+                                            );
                                         }
                                     });
 
@@ -4608,11 +4595,34 @@ mod tests {
         assert!(sd_txt.contains("µΩ"), "expected µΩ in {sd_txt}");
         assert!(sd_txt.contains("±6 ppm"), "expected ±6 ppm in {sd_txt}");
 
+        // Near-zero nominal hides relative ppm suffix for clean absolute readout.
         let zero_sd_txt =
             HeaderPanel::format_live_stddev_abs_and_ppm(0.0001, Some(0.0), Some(100.0), "OHM");
+        assert!(zero_sd_txt.contains("µΩ"), "expected µΩ in {zero_sd_txt}");
         assert!(
-            zero_sd_txt.contains("±1 ppm FS"),
-            "expected ±1 ppm FS in {zero_sd_txt}"
+            !zero_sd_txt.contains("ppm"),
+            "expected near-zero nominal to hide relative ppm in {zero_sd_txt}"
+        );
+
+        // Large deviations (> 10,000 ppm) also hide relative ppm suffix.
+        let huge_ppm_txt = HeaderPanel::format_live_stat_abs_and_ppm(
+            39.144_231e-6,
+            Some(35.0e-6),
+            Some(10.0),
+            "OHM",
+            false,
+        );
+        assert!(
+            !huge_ppm_txt.contains("ppm"),
+            "expected >10,000 ppm deviation to hide relative ppm in {huge_ppm_txt}"
+        );
+
+        // When no nominal is provided (None), finite full-scale range still shows ppm FS within bounds.
+        let fs_sd_txt =
+            HeaderPanel::format_live_stddev_abs_and_ppm(0.0001, None, Some(100.0), "OHM");
+        assert!(
+            fs_sd_txt.contains("±1 ppm FS"),
+            "expected ±1 ppm FS in {fs_sd_txt}"
         );
     }
 }

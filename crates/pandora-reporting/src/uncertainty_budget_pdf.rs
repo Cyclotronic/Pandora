@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 
-const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
 
 /// Generates a detailed Landscape A4 Vector PDF Uncertainty Calculation Report for manual review,
 /// documenting printed manufacturer specification limits, confidence basis, user overrides,

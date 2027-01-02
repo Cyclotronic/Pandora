@@ -14,7 +14,7 @@ use std::path::Path;
 
 const DEJAVU_SANS_TTF: &[u8] = include_bytes!("../assets/DejaVuSans.ttf");
 const DEJAVU_SANS_BOLD_TTF: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
-const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+const DEJAVU_SANS_MONO_TTF: &[u8] = include_bytes!("../assets/JetBrainsMono-Regular.ttf");
 
 /// Exports a captured `ViCurveFamily` to a Landscape A4 vector PDF report.
 pub fn export_family_pdf(

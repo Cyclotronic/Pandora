@@ -1269,6 +1269,7 @@ fn handle_http_connection(
                     let kind = match req.op.to_ascii_lowercase().as_str() {
                         "write" => ManualBusOpKind::Write,
                         "read" => ManualBusOpKind::Read,
+                        "spoll" | "serial_poll" | "serialpoll" => ManualBusOpKind::SerialPoll,
                         "clear" => ManualBusOpKind::Clear,
                         _ => ManualBusOpKind::Query,
                     };

@@ -275,6 +275,9 @@ impl GpibMonitor {
     }
 
     fn dispatch_console_op(app: &mut Cal5700App, op: ManualBusOp) {
+        if app.phase_status.3 || app.service_op_progress.is_some() {
+            app.console_last_reply = Some(Ok("Queued for next available bus slot...".to_string()));
+        }
         match app.flavor {
             AppFlavor::Study3458a => {
                 let (endpoint, label) = Self::resolve_study_console_target(app);
@@ -615,15 +618,15 @@ impl GpibMonitor {
                 );
                 let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if ui
-                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), egui::Button::new(RichText::new("Write").strong()))
-                    .on_hover_text("Send command without reading a response (e.g. O0=, STBY, TARM HOLD)")
+                    .add(egui::Button::new(RichText::new("Write").strong()))
+                    .on_hover_text("Send command without reading a response (e.g. O0=, STBY, TARM HOLD); queued for next bus slot if a run is active")
                     .clicked()
                 {
                     Self::dispatch_console_op(app, ManualBusOp::Write);
                 }
                 if ui
-                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), egui::Button::new(RichText::new("Read").strong()))
-                    .on_hover_text("Read pending reply bytes to EOI from the selected instrument")
+                    .add(egui::Button::new(RichText::new("Read").strong()))
+                    .on_hover_text("Read pending reply bytes to EOI from the selected instrument; queued for next bus slot if a run is active")
                     .clicked()
                 {
                     Self::dispatch_console_op(app, ManualBusOp::Read);
@@ -631,13 +634,20 @@ impl GpibMonitor {
                 let send_btn =
                     egui::Button::new(RichText::new("Send Query").strong().color(Color32::WHITE))
                         .fill(pal.accent);
-                if (ui
-                    .add_enabled(!app.phase_status.3 && app.service_op_progress.is_none(), send_btn)
-                    .on_hover_text("Write command and read reply to EOI")
+                if ui
+                    .add(send_btn)
+                    .on_hover_text("Write command and read reply to EOI; queued for next bus slot if a run is active")
                     .clicked()
-                    || enter) && !app.phase_status.3 && app.service_op_progress.is_none()
+                    || enter
                 {
                     Self::dispatch_console_op(app, ManualBusOp::Query);
+                }
+                if ui
+                    .add(egui::Button::new(RichText::new("Serial Poll").strong()))
+                    .on_hover_text("Perform an IEEE-488 Serial Poll (SPOLL / Read Status Byte STB) on the selected instrument")
+                    .clicked()
+                {
+                    Self::dispatch_console_op(app, ManualBusOp::SerialPoll);
                 }
 
                 match &app.console_last_reply {

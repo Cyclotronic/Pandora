@@ -2078,7 +2078,7 @@ impl BlockDiagramPanel {
             _ => return,
         };
 
-        let help_anchor = help_anchor_for_wiring_group(eff_group);
+        let _help_anchor = help_anchor_for_wiring_group(eff_group);
         let standby_color = match (gate_ctx.calibrator, gate_ctx.standby_confirmed) {
             (GateCalibrator::NotUsed, _) => pal.accent,
             (_, true) => pal.good,
@@ -2125,20 +2125,6 @@ impl BlockDiagramPanel {
                             );
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .button(
-                                RichText::new("Wiring & Procedure Help ↗")
-                                    .size(12.0)
-                                    .strong()
-                                    .color(pal.accent_fg()),
-                            )
-                            .clicked()
-                        {
-                            let ctx = ui.ctx().clone();
-                            app.open_wiring_help_guide(&ctx, help_anchor);
-                        }
-                    });
                 });
 
                 ui.add_space(4.0);

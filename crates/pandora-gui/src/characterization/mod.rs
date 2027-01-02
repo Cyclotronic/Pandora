@@ -4168,6 +4168,21 @@ impl CharacterizationApp {
                             timeout_ms: self.manual_timeout_ms,
                         });
                     }
+                    if ui
+                        .button("Serial Poll")
+                        .on_hover_text(
+                            "Perform an IEEE-488 Serial Poll (SPOLL / Read Status Byte STB)",
+                        )
+                        .clicked()
+                    {
+                        let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
+                            target_label: tgt_label.clone(),
+                            endpoint: tgt_ep.clone(),
+                            op: ManualBusOpKind::SerialPoll,
+                            command: String::new(),
+                            timeout_ms: self.manual_timeout_ms,
+                        });
+                    }
                     if ui.button("Write").clicked() {
                         let _ = self.channels.cmd_tx.send(ViTracerCommand::ManualBusOp {
                             target_label: tgt_label.clone(),

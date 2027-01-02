@@ -1759,6 +1759,7 @@ pub enum ManualBusOpKind {
     Write,
     Read,
     Query,
+    SerialPoll,
     Clear,
 }
 
@@ -2101,6 +2102,19 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                                         Ok(rx)
                                     }
                                 }
+                                ManualBusOpKind::SerialPoll => {
+                                    let rx = "STB = 0x00 (0) [MAV=0 ESB=0 RQS=0] (Simulated)"
+                                        .to_string();
+                                    emit_bus_raw(
+                                        &ev_tx,
+                                        &mut bus_seq,
+                                        &target_label,
+                                        &endpoint,
+                                        BusDirection::Rx,
+                                        &rx,
+                                    );
+                                    Ok(rx)
+                                }
                                 ManualBusOpKind::Clear => {
                                     emit_bus_raw(
                                         &ev_tx,
@@ -2136,6 +2150,17 @@ pub fn spawn_vi_tracer_worker() -> ViTracerChannels {
                                     ManualBusOpKind::Query => sess
                                         .query(&command, timeout)
                                         .map(|r| r.trim().to_string())
+                                        .map_err(|e| e.to_string()),
+                                    ManualBusOpKind::SerialPoll => sess
+                                        .read_stb()
+                                        .map(|stb| {
+                                            format!(
+                                                "STB = 0x{stb:02X} ({stb}) [MAV={} ESB={} RQS={}]",
+                                                (stb >> 4) & 1,
+                                                (stb >> 5) & 1,
+                                                (stb >> 6) & 1
+                                            )
+                                        })
                                         .map_err(|e| e.to_string()),
                                     ManualBusOpKind::Clear => sess
                                         .clear()

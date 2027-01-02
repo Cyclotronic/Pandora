@@ -1512,7 +1512,11 @@ pub fn finish_bidirectional_table_grid<F>(
 where
     F: Fn(usize, usize) -> crate::grid::Cell,
 {
-    let viewport = scroll_out.inner.inner_rect.intersect(scroll_out.inner_rect);
+    let viewport = scroll_out
+        .inner
+        .inner_rect
+        .intersect(scroll_out.inner_rect)
+        .intersect(ui.clip_rect());
     let newly_activated = grid.finish(ui, viewport);
     if grid.state.dragging && viewport.is_positive() {
         if let Some(pointer) = ui.ctx().pointer_interact_pos() {

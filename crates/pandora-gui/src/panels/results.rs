@@ -890,6 +890,7 @@ impl ResultsPanel {
                     .clicked()
                 {
                     app.results_show_abs_units = !app.results_show_abs_units;
+                    app.config.report_show_abs_units = app.results_show_abs_units;
                 }
 
                 if ui

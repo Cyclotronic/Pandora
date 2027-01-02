@@ -1106,6 +1106,7 @@ impl ConnectionPanel {
                     });
                     if let Some(meta) = add_ial_meta {
                         let fp_id = app.block_diagram.add_driver_instance(&meta);
+                        app.propagate_diagram_to_bench_and_params();
                         app.push_log(
                             pandora_core::LogLevel::Info,
                             format!(
@@ -1636,27 +1637,6 @@ impl ConnectionPanel {
                                                     &mut app.config.disciplined_dut_dmm,
                                                     dmm,
                                                     dmm.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                meta_changed = true;
-                                            }
-                                        }
-                                    });
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Topology Roles:").strong().size(12.2));
-                                crate::theme::combo_box("conn_disciplined_role_cb")
-                                    .selected_text(
-                                        app.config.disciplined_role_assignment.label(),
-                                    )
-                                    .width(250.0)
-                                    .show_ui(ui, |ui| {
-                                        for role in pandora_core::DisciplinedRoleAssignment::ALL {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut app.config.disciplined_role_assignment,
-                                                    role,
-                                                    role.label(),
                                                 )
                                                 .changed()
                                             {
