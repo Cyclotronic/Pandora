@@ -147,6 +147,23 @@ pub fn canonicalize_terminal_id(raw: &str) -> String {
     }
 }
 
+/// Parses a `#RRGGBB` (or `RRGGBB`) hex color string into `[r, g, b]`.
+pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
+    let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+/// Formats `[r, g, b]` as a lowercase `#rrggbb` hex color string.
+pub fn format_hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
 /// Single point-to-point electrical connection between two instrument terminals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetlistEdge {
@@ -159,12 +176,30 @@ pub struct NetlistEdge {
     #[serde(default)]
     pub label: Option<String>,
     /// Optional user-dragged intermediate pivot waypoints in unscaled canvas coordinates (`[x, y]`).
-    /// Empty => direct straight line connection; non-empty => polyline with rounded corners.
+    /// Empty => automatic orthogonal routing; non-empty => polyline with rounded corners.
     #[serde(default)]
     pub waypoints: Vec<[i32; 2]>,
+    /// Optional user-selected custom hex stroke color (`#rrggbb`) overriding `signal_role.stroke_color()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_color: Option<String>,
+    /// Optional user-dragged wire label offset `[dx, dy]` in unscaled canvas coordinates
+    /// relative to the wire's automatic midpoint anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_offset: Option<[i32; 2]>,
 }
 
 impl NetlistEdge {
+    /// Returns the effective `#rrggbb` stroke color for this wire (custom color when valid,
+    /// otherwise the default color for `signal_role`).
+    pub fn effective_stroke_color(&self) -> &str {
+        if let Some(ref c) = self.custom_color {
+            if parse_hex_rgb(c).is_some() {
+                return c.as_str();
+            }
+        }
+        self.signal_role.stroke_color()
+    }
+
     /// Canonical undirected key for diffing connections regardless of wire direction or edge ID.
     fn canonical_key(&self) -> (TerminalRef, TerminalRef, Option<FootprintId>, SignalRole) {
         if self.from <= self.to {
@@ -522,6 +557,8 @@ pub fn synthesize_netlist_for_wiring_group(
                         signal_role: role.clone(),
                         label: label.map(str::to_string),
                         waypoints: Vec::new(),
+                        custom_color: None,
+                        label_offset: None,
                     });
                     next_edge += 1;
                     edges.push(NetlistEdge {
@@ -532,6 +569,8 @@ pub fn synthesize_netlist_for_wiring_group(
                         signal_role: role,
                         label: label.map(str::to_string),
                         waypoints: Vec::new(),
+                        custom_color: None,
+                        label_offset: None,
                     });
                     next_edge += 1;
                     return;
@@ -550,6 +589,8 @@ pub fn synthesize_netlist_for_wiring_group(
                 signal_role: role,
                 label: label.map(str::to_string),
                 waypoints: Vec::new(),
+                custom_color: None,
+                label_offset: None,
             });
             next_edge += 1;
         }
@@ -904,18 +945,440 @@ fn block_style_for_type(inst_type: InstrumentType) -> &'static str {
     }
 }
 
-/// Exports a Pandora [`ConnectionNetlist`] + [`BenchSetup`] + [`FootprintInventory`] to
-/// uncompressed draw.io XML (`<mxfile>`).
+/// Side of a Block Diagram node where a physical terminal port sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PinSide {
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+impl PinSide {
+    /// Rotates this side clockwise in 90° increments (`0`, `90`, `180`, `270`).
+    pub fn rotate_cw(self, deg: u16) -> Self {
+        let steps = (deg / 90) % 4;
+        let mut s = self;
+        for _ in 0..steps {
+            s = match s {
+                Self::Left => Self::Top,
+                Self::Top => Self::Right,
+                Self::Right => Self::Bottom,
+                Self::Bottom => Self::Left,
+            };
+        }
+        s
+    }
+
+    /// Unit outward normal vector `[dx, dy]` pointing away from the block edge.
+    pub fn outward_normal(self) -> [f64; 2] {
+        match self {
+            Self::Left => [-1.0, 0.0],
+            Self::Top => [0.0, -1.0],
+            Self::Right => [1.0, 0.0],
+            Self::Bottom => [0.0, 1.0],
+        }
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// Classifies the base (unrotated) block edge for a terminal name, strictly by instrument family
+/// and terminal function so changing Standard/DUT roles never jumps pins unexpectedly.
+pub fn classify_pin_side(
+    term: &str,
+    is_source_side: bool,
+    is_interface: bool,
+    has_rear_ports: bool,
+) -> PinSide {
+    let up = term.to_ascii_uppercase();
+    if up.starts_with("REAR_") {
+        return PinSide::Right;
+    }
+    if up == "IEEE-488"
+        || up == "RS232"
+        || up == "LAN"
+        || up == "USB"
+        || up == "EARTH"
+        || up == "GND"
+        || up == "GUARD"
+    {
+        return PinSide::Bottom;
+    }
+    if is_interface || has_rear_ports {
+        return PinSide::Left;
+    }
+    if is_source_side {
+        PinSide::Right
+    } else {
+        PinSide::Left
+    }
+}
+
+/// Computed anchor position of a single terminal pin on a rendered Block Diagram node.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockTerminalAnchor {
+    pub abs_x: f64,
+    pub abs_y: f64,
+    /// Normalized `[0.0..=1.0]` X coordinate along the block width (for draw.io `exitX`/`entryX`).
+    pub norm_x: f64,
+    /// Normalized `[0.0..=1.0]` Y coordinate along the block height (for draw.io `exitY`/`entryY`).
+    pub norm_y: f64,
+    pub side: PinSide,
+}
+
+/// Effective unscaled geometry and terminal pin anchors of one instrument block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockGeometry {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub terminals: BTreeMap<String, BlockTerminalAnchor>,
+}
+
+/// Computes the effective block dimensions and exact terminal pin coordinates (both absolute
+/// canvas coordinates and `[0..1]` normalized draw.io port coordinates) for `footprint_id`,
+/// matching Pandora's Block Diagram canvas layout 1-to-1.
+pub fn compute_block_geometry(
+    netlist: &ConnectionNetlist,
+    footprint_id: &FootprintId,
+    node: &NetlistNodeLayout,
+    inventory: &FootprintInventory,
+    registry: &pandora_instruments::DriverRegistry,
+    extra_param_lines: usize,
+) -> BlockGeometry {
+    let fp = inventory.get(footprint_id);
+    let fam = fp.map(|f| f.family);
+    let terms = predefined_terminals_for_footprint(netlist, footprint_id, inventory, registry);
+    let is_interconnect = fam == Some(InstrumentFamily::Interconnect);
+    let is_interface = fam == Some(InstrumentFamily::Interface);
+    let is_source_side = matches!(
+        fam,
+        Some(
+            InstrumentFamily::Calibrator
+                | InstrumentFamily::Source
+                | InstrumentFamily::Smu
+                | InstrumentFamily::FixedPointStandard
+        )
+    );
+    let has_rear_ports = terms
+        .iter()
+        .any(|t| t.to_ascii_uppercase().starts_with("REAR_"));
+    let rot_deg = node.port_rotation_deg;
+
+    let mut left_terms: Vec<&String> = Vec::new();
+    let mut top_terms: Vec<&String> = Vec::new();
+    let mut right_terms: Vec<&String> = Vec::new();
+    let mut bottom_terms: Vec<&String> = Vec::new();
+
+    for t in &terms {
+        let base_side = if is_interconnect {
+            if t.starts_with("A_") || t.as_str() == "END_A" {
+                PinSide::Left
+            } else {
+                PinSide::Right
+            }
+        } else {
+            classify_pin_side(t, is_source_side, is_interface, has_rear_ports)
+        };
+        match base_side.rotate_cw(rot_deg) {
+            PinSide::Left => left_terms.push(t),
+            PinSide::Top => top_terms.push(t),
+            PinSide::Right => right_terms.push(t),
+            PinSide::Bottom => bottom_terms.push(t),
+        }
+    }
+
+    let side_rows = left_terms.len().max(right_terms.len()).max(1);
+    let top_pad_h = if top_terms.is_empty() { 0.0 } else { 28.0 };
+    let bottom_pad_h = if bottom_terms.is_empty() { 14.0 } else { 36.0 };
+    let ial_param_h = (extra_param_lines as f64) * 13.0;
+    let width = if has_rear_ports || top_terms.len().max(bottom_terms.len()) >= 4 {
+        node.width.max(276.0)
+    } else if top_terms.len().max(bottom_terms.len()) >= 3 || extra_param_lines > 0 {
+        node.width.max(230.0)
+    } else {
+        node.width
+    };
+    let height = (62.0 + top_pad_h + ial_param_h + (side_rows as f64) * 19.5 + bottom_pad_h)
+        .max(node.height);
+
+    let top_pad = 58.0 + top_pad_h + ial_param_h;
+    let bot_reserve = if bottom_terms.is_empty() { 12.0 } else { 34.0 };
+    let usable_h = (height - top_pad - bot_reserve).max(16.0);
+    let usable_w = (width - 24.0).max(24.0);
+
+    let mut terminals = BTreeMap::new();
+    let mut insert_pin = |term: &str, abs_x: f64, abs_y: f64, side: PinSide| {
+        let norm_x = ((abs_x - node.x) / width.max(1.0)).clamp(0.0, 1.0);
+        let norm_y = ((abs_y - node.y) / height.max(1.0)).clamp(0.0, 1.0);
+        terminals.insert(
+            term.to_string(),
+            BlockTerminalAnchor {
+                abs_x,
+                abs_y,
+                norm_x,
+                norm_y,
+                side,
+            },
+        );
+    };
+
+    if !top_terms.is_empty() {
+        let sp = usable_w / (top_terms.len() as f64);
+        for (i, term) in top_terms.iter().enumerate() {
+            let px = node.x + 12.0 + (i as f64 + 0.5) * sp;
+            insert_pin(term, px, node.y, PinSide::Top);
+        }
+    }
+    if !left_terms.is_empty() {
+        let sp = (usable_h / (left_terms.len() as f64)).clamp(14.0, 24.0);
+        for (i, term) in left_terms.iter().enumerate() {
+            let py = node.y + top_pad + (i as f64 + 0.5) * sp;
+            insert_pin(term, node.x, py, PinSide::Left);
+        }
+    }
+    if !right_terms.is_empty() {
+        let sp = (usable_h / (right_terms.len() as f64)).clamp(14.0, 24.0);
+        for (i, term) in right_terms.iter().enumerate() {
+            let py = node.y + top_pad + (i as f64 + 0.5) * sp;
+            insert_pin(term, node.x + width, py, PinSide::Right);
+        }
+    }
+    if !bottom_terms.is_empty() {
+        let sp = usable_w / (bottom_terms.len() as f64);
+        for (i, term) in bottom_terms.iter().enumerate() {
+            let px = node.x + 12.0 + (i as f64 + 0.5) * sp;
+            insert_pin(term, px, node.y + height, PinSide::Bottom);
+        }
+    }
+
+    BlockGeometry {
+        x: node.x,
+        y: node.y,
+        width,
+        height,
+        terminals,
+    }
+}
+
+/// Computes obstacle-avoiding orthogonal intermediate waypoints in unscaled canvas coordinates
+/// for a wire between `p1` (exiting `s1`) and `p2` (entering `s2`).
 ///
-/// Every instrument block and wire edge is wrapped in an `<object>` element carrying explicit
-/// `pandora_*` attributes (`pandora_kind`, `pandora_footprint_id`, `pandora_driver_id`,
-/// `pandora_type`, `pandora_family`, `pandora_from_terminal`, `pandora_to_terminal`,
-/// `pandora_via_interconnect`, `pandora_signal_role`) so users can edit layout/annotations in
-/// draw.io and re-import back into Pandora with full instrument linkages intact.
+/// Each entry in `obstacles` is `[left, top, right, bottom]` (already expanded by desired clearance).
+/// Used identically by both the interactive Block Diagram canvas and `.drawio` XML export.
+pub fn compute_orthogonal_wire_waypoints(
+    p1: [f64; 2],
+    s1: PinSide,
+    p2: [f64; 2],
+    s2: PinSide,
+    is_self_loop: bool,
+    obstacles: &[[f64; 4]],
+    grid_snap: f64,
+) -> Vec<[f64; 2]> {
+    let snap = |v: f64| -> f64 {
+        if grid_snap > 1.0 {
+            (v / grid_snap).round() * grid_snap
+        } else {
+            v
+        }
+    };
+    let v_blocked = |x: f64, y0: f64, y1: f64| -> bool {
+        let lo = y0.min(y1);
+        let hi = y0.max(y1);
+        obstacles
+            .iter()
+            .any(|r| x >= r[0] && x <= r[2] && hi >= r[1] && lo <= r[3])
+    };
+    let h_blocked = |y: f64, x0: f64, x1: f64| -> bool {
+        let lo = x0.min(x1);
+        let hi = x0.max(x1);
+        obstacles
+            .iter()
+            .any(|r| y >= r[1] && y <= r[3] && hi >= r[0] && lo <= r[2])
+    };
+
+    let d1 = s1.outward_normal();
+    let d2 = s2.outward_normal();
+
+    if is_self_loop {
+        if s1 == s2 && s1.is_horizontal() {
+            let out_x = p1[0] + d1[0] * 36.0;
+            return vec![[out_x, p1[1]], [out_x, p2[1]]];
+        } else if s1 == s2 {
+            let out_y = p1[1] + d1[1] * 36.0;
+            return vec![[p1[0], out_y], [p2[0], out_y]];
+        }
+        let q1 = [p1[0] + d1[0] * 28.0, p1[1] + d1[1] * 28.0];
+        let q2 = [p2[0] + d2[0] * 28.0, p2[1] + d2[1] * 28.0];
+        return vec![q1, [q1[0], q2[1]], q2];
+    }
+
+    // Horizontal-to-horizontal facing each other (most common: Calibrator Right -> DMM Left).
+    let facing_horiz = (s1 == PinSide::Right && s2 == PinSide::Left && p2[0] > p1[0] + 8.0)
+        || (s1 == PinSide::Left && s2 == PinSide::Right && p1[0] > p2[0] + 8.0);
+    if facing_horiz {
+        if (p1[1] - p2[1]).abs() <= 4.0 && !h_blocked(p1[1], p1[0], p2[0]) {
+            return Vec::new();
+        }
+        let raw_mid = (p1[0] + p2[0]) * 0.5;
+        let snapped_mid = snap(raw_mid);
+        let lo_x = p1[0].min(p2[0]) + 8.0;
+        let hi_x = p1[0].max(p2[0]) - 8.0;
+        let mid_x = if snapped_mid >= lo_x && snapped_mid <= hi_x {
+            snapped_mid
+        } else {
+            raw_mid
+        };
+        if !v_blocked(mid_x, p1[1], p2[1])
+            && !h_blocked(p1[1], p1[0], mid_x)
+            && !h_blocked(p2[1], mid_x, p2[0])
+        {
+            return vec![[mid_x, p1[1]], [mid_x, p2[1]]];
+        }
+        // Route cleanly around obstructing blocks via nearest clear horizontal lane.
+        let y_lo = p1[1].min(p2[1]);
+        let y_hi = p1[1].max(p2[1]);
+        let top_clear = snap(obstacles.iter().map(|r| r[1]).fold(y_lo, f64::min) - 16.0);
+        let bot_clear = snap(obstacles.iter().map(|r| r[3]).fold(y_hi, f64::max) + 16.0);
+        let lane_y = if (p1[1] - top_clear).abs() <= (p1[1] - bot_clear).abs() {
+            top_clear
+        } else {
+            bot_clear
+        };
+        let p1_s = p1[0] + d1[0] * 20.0;
+        let p2_s = p2[0] + d2[0] * 20.0;
+        return vec![[p1_s, p1[1]], [p1_s, lane_y], [p2_s, lane_y], [p2_s, p2[1]]];
+    }
+
+    // Both ports on Top or Bottom (e.g. IEEE-488, GUARD, EARTH, or 90°/270° rotated blocks).
+    if !s1.is_horizontal() && !s2.is_horizontal() {
+        let facing_vert = (s1 == PinSide::Bottom && s2 == PinSide::Top && p2[1] > p1[1] + 8.0)
+            || (s1 == PinSide::Top && s2 == PinSide::Bottom && p1[1] > p2[1] + 8.0);
+        if facing_vert {
+            if (p1[0] - p2[0]).abs() <= 4.0 && !v_blocked(p1[0], p1[1], p2[1]) {
+                return Vec::new();
+            }
+            let mid_y = snap((p1[1] + p2[1]) * 0.5);
+            if !h_blocked(mid_y, p1[0], p2[0])
+                && !v_blocked(p1[0], p1[1], mid_y)
+                && !v_blocked(p2[0], mid_y, p2[1])
+            {
+                return vec![[p1[0], mid_y], [p2[0], mid_y]];
+            }
+        }
+        // Same-side vertical (e.g. Bottom -> Bottom) or obstructed vertical pair.
+        let mut lane_y = if s1 == PinSide::Bottom && s2 == PinSide::Bottom {
+            snap(p1[1].max(p2[1]) + 24.0)
+        } else if s1 == PinSide::Top && s2 == PinSide::Top {
+            snap(p1[1].min(p2[1]) - 24.0)
+        } else {
+            snap((p1[1] + p2[1]) * 0.5)
+        };
+        if h_blocked(lane_y, p1[0], p2[0]) {
+            let bot_clear = snap(
+                obstacles
+                    .iter()
+                    .map(|r| r[3])
+                    .fold(p1[1].max(p2[1]), f64::max)
+                    + 16.0,
+            );
+            let top_clear = snap(
+                obstacles
+                    .iter()
+                    .map(|r| r[1])
+                    .fold(p1[1].min(p2[1]), f64::min)
+                    - 16.0,
+            );
+            lane_y = if s1 == PinSide::Top && s2 == PinSide::Top {
+                top_clear
+            } else if s1 == PinSide::Bottom && s2 == PinSide::Bottom {
+                bot_clear
+            } else if (lane_y - top_clear).abs() <= (lane_y - bot_clear).abs() {
+                top_clear
+            } else {
+                bot_clear
+            };
+        }
+        return vec![[p1[0], lane_y], [p2[0], lane_y]];
+    }
+
+    // Same-side horizontal or back-facing horizontal (e.g. Right -> Right or reversed Left/Right).
+    if s1.is_horizontal() && s2.is_horizontal() {
+        let p1_s = p1[0] + d1[0] * 24.0;
+        let p2_s = p2[0] + d2[0] * 24.0;
+        if s1 == s2 {
+            let lane_x = if s1 == PinSide::Right {
+                snap(p1_s.max(p2_s))
+            } else {
+                snap(p1_s.min(p2_s))
+            };
+            return vec![[lane_x, p1[1]], [lane_x, p2[1]]];
+        }
+        let y_lo = p1[1].min(p2[1]);
+        let y_hi = p1[1].max(p2[1]);
+        let top_clear = snap(obstacles.iter().map(|r| r[1]).fold(y_lo, f64::min) - 16.0);
+        let bot_clear = snap(obstacles.iter().map(|r| r[3]).fold(y_hi, f64::max) + 16.0);
+        let lane_y = if (p1[1] - top_clear).abs() <= (p1[1] - bot_clear).abs() {
+            top_clear
+        } else {
+            bot_clear
+        };
+        return vec![[p1_s, p1[1]], [p1_s, lane_y], [p2_s, lane_y], [p2_s, p2[1]]];
+    }
+
+    // Mixed horizontal <-> vertical ports: step cleanly outward from each edge, then orthogonal bend.
+    let q1 = [p1[0] + d1[0] * 24.0, p1[1] + d1[1] * 24.0];
+    let q2 = [p2[0] + d2[0] * 24.0, p2[1] + d2[1] * 24.0];
+    if s1.is_horizontal() {
+        // Exit horizontally to q1.x (or q2.x if in front of p1), then vertically to q2.y.
+        let corner_a = [q2[0], p1[1]];
+        let going_outward =
+            (corner_a[0] - p1[0]) * d1[0] >= 8.0 && (corner_a[1] - p2[1]) * d2[1] >= 8.0;
+        if going_outward
+            && !h_blocked(p1[1], p1[0], corner_a[0])
+            && !v_blocked(corner_a[0], p1[1], p2[1])
+        {
+            return vec![corner_a];
+        }
+        vec![q1, [q1[0], q2[1]], q2]
+    } else {
+        let corner_b = [p1[0], q2[1]];
+        let going_outward =
+            (corner_b[1] - p1[1]) * d1[1] >= 8.0 && (corner_b[0] - p2[0]) * d2[0] >= 8.0;
+        if going_outward
+            && !v_blocked(p1[0], p1[1], corner_b[1])
+            && !h_blocked(corner_b[1], p1[0], p2[0])
+        {
+            return vec![corner_b];
+        }
+        vec![q1, [q2[0], q1[1]], q2]
+    }
+}
+
+/// Exports a Pandora [`ConnectionNetlist`] + [`BenchSetup`] + [`FootprintInventory`] to
+/// uncompressed draw.io XML (`<mxfile>`) using the built-in IAL [`pandora_instruments::DriverRegistry`].
 pub fn export_drawio_xml(
     netlist: &ConnectionNetlist,
     bench: &BenchSetup,
     inventory: &FootprintInventory,
+) -> String {
+    let registry = pandora_instruments::DriverRegistry::with_builtin_drivers();
+    export_drawio_xml_with_registry(netlist, bench, inventory, &registry)
+}
+
+/// Exports a Pandora [`ConnectionNetlist`] + [`BenchSetup`] + [`FootprintInventory`] to
+/// uncompressed draw.io XML (`<mxfile>`) with full visual layout parity (effective block dimensions,
+/// rotated terminal anchor coordinates, obstacle-avoiding orthogonal wire waypoints, custom per-wire
+/// colors, and dragged wire label offsets).
+pub fn export_drawio_xml_with_registry(
+    netlist: &ConnectionNetlist,
+    bench: &BenchSetup,
+    inventory: &FootprintInventory,
+    registry: &pandora_instruments::DriverRegistry,
 ) -> String {
     let diagram_name = if netlist.name.trim().is_empty() {
         "Pandora Block Diagram"
@@ -939,7 +1402,7 @@ pub fn export_drawio_xml(
     );
     let _ = writeln!(
         out,
-        "    <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" arrows=\"1\" fold=\"1\" page=\"1\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\">"
+        "    <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"20\" guides=\"1\" tooltips=\"1\" connect=\"1\" arrows=\"1\" fold=\"1\" page=\"1\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\">"
     );
     let _ = writeln!(out, "      <root>");
     let _ = writeln!(out, "        <mxCell id=\"0\" />");
@@ -947,7 +1410,7 @@ pub fn export_drawio_xml(
 
     // Emit one draw.io <object> block per active instrument, interconnect, or interface instance.
     let mut cell_id_by_fp: BTreeMap<FootprintId, String> = BTreeMap::new();
-    let mut rect_by_fp: BTreeMap<FootprintId, (f64, f64, f64, f64)> = BTreeMap::new();
+    let mut geom_by_fp: BTreeMap<FootprintId, BlockGeometry> = BTreeMap::new();
     let mut next_id = 2usize;
 
     for (idx, inst) in bench.active_instances().iter().enumerate() {
@@ -977,19 +1440,38 @@ pub fn export_drawio_xml(
             )
         };
 
-        let (x, y, w, h, rot) = if let Some(lay) = layout_map.get(&inst.footprint_id) {
-            (lay.x, lay.y, lay.width, lay.height, lay.port_rotation_deg)
+        let fallback_node = if let Some(&lay) = layout_map.get(&inst.footprint_id) {
+            lay.clone()
         } else {
             let col = (idx % 3) as f64;
             let row = (idx / 3) as f64;
-            (80.0 + col * 320.0, 80.0 + row * 180.0, 220.0, 96.0, 0)
+            NetlistNodeLayout {
+                footprint_id: inst.footprint_id.clone(),
+                x: 80.0 + col * 320.0,
+                y: 80.0 + row * 180.0,
+                width: 240.0,
+                height: 112.0,
+                port_rotation_deg: 0,
+            }
         };
-        rect_by_fp.insert(inst.footprint_id.clone(), (x, y, w, h));
+        let rot = fallback_node.port_rotation_deg;
+        let geom = compute_block_geometry(
+            netlist,
+            &inst.footprint_id,
+            &fallback_node,
+            inventory,
+            registry,
+            0,
+        );
+        let (x, y, w, h) = (geom.x, geom.y, geom.width, geom.height);
+        geom_by_fp.insert(inst.footprint_id.clone(), geom);
 
         let cell_style = if matches!(inst.instrument_type, InstrumentType::Auxiliary)
             || family_code == "interconnect"
         {
             "rounded=1;whiteSpace=wrap;html=1;fillColor=#e2e8f0;strokeColor=#64748b;fontColor=#1e293b;fontStyle=1;"
+        } else if family_code == "interface" {
+            "rounded=1;whiteSpace=wrap;html=1;fillColor=#fef9c3;strokeColor=#b4820a;fontColor=#1e293b;fontStyle=1;"
         } else {
             block_style_for_type(inst.instrument_type)
         };
@@ -1015,33 +1497,9 @@ pub fn export_drawio_xml(
         let _ = writeln!(out, "        </object>");
     }
 
-    // Collect ordered distinct terminal names per block so each wire exits/enters a
-    // distinct normalized pin coordinate (matching Pandora's terminal post layout).
-    let mut terms_by_fp: BTreeMap<FootprintId, Vec<String>> = BTreeMap::new();
+    // Emit one draw.io <object> edge per point-to-point netlist wire with exact terminal anchors,
+    // obstacle-avoiding orthogonal waypoints, custom stroke color, and label offset.
     for edge in &netlist.edges {
-        let from_list = terms_by_fp
-            .entry(edge.from.footprint_id.clone())
-            .or_default();
-        if !from_list.iter().any(|t| t == &edge.from.terminal) {
-            from_list.push(edge.from.terminal.clone());
-        }
-        let to_list = terms_by_fp.entry(edge.to.footprint_id.clone()).or_default();
-        if !to_list.iter().any(|t| t == &edge.to.terminal) {
-            to_list.push(edge.to.terminal.clone());
-        }
-    }
-    let pin_y_frac = |fp: &FootprintId, term: &str| -> f64 {
-        if let Some(list) = terms_by_fp.get(fp) {
-            let n = list.len().max(1);
-            let idx = list.iter().position(|t| t == term).unwrap_or(0);
-            ((idx as f64) + 1.0) / ((n as f64) + 1.0)
-        } else {
-            0.5
-        }
-    };
-
-    // Emit one draw.io <object> edge per point-to-point netlist wire.
-    for (edge_idx, edge) in netlist.edges.iter().enumerate() {
         let Some(src_cell) = cell_id_by_fp.get(&edge.from.footprint_id) else {
             continue;
         };
@@ -1059,27 +1517,56 @@ pub fn export_drawio_xml(
             .map(FootprintId::as_str)
             .unwrap_or("");
 
-        let (sx, sy, sw, sh) = rect_by_fp
-            .get(&edge.from.footprint_id)
-            .copied()
-            .unwrap_or((80.0, 80.0, 220.0, 96.0));
-        let (dx, dy, dw, dh) = rect_by_fp
-            .get(&edge.to.footprint_id)
-            .copied()
-            .unwrap_or((400.0, 80.0, 220.0, 96.0));
-        let src_cx = sx + sw * 0.5;
-        let dst_cx = dx + dw * 0.5;
-        let (exit_x, entry_x) = if src_cx <= dst_cx {
-            (1.0_f64, 0.0_f64)
-        } else {
-            (0.0_f64, 1.0_f64)
+        let fallback_anchor = |fp_id: &FootprintId, default_side: PinSide| -> BlockTerminalAnchor {
+            if let Some(g) = geom_by_fp.get(fp_id) {
+                let (nx, ny) = match default_side {
+                    PinSide::Left => (0.0, 0.5),
+                    PinSide::Right => (1.0, 0.5),
+                    PinSide::Top => (0.5, 0.0),
+                    PinSide::Bottom => (0.5, 1.0),
+                };
+                BlockTerminalAnchor {
+                    abs_x: g.x + g.width * nx,
+                    abs_y: g.y + g.height * ny,
+                    norm_x: nx,
+                    norm_y: ny,
+                    side: default_side,
+                }
+            } else {
+                BlockTerminalAnchor {
+                    abs_x: 0.0,
+                    abs_y: 0.0,
+                    norm_x: 0.5,
+                    norm_y: 0.5,
+                    side: default_side,
+                }
+            }
         };
-        let exit_y = pin_y_frac(&edge.from.footprint_id, &edge.from.terminal);
-        let entry_y = pin_y_frac(&edge.to.footprint_id, &edge.to.terminal);
+
+        let src_anchor = geom_by_fp
+            .get(&edge.from.footprint_id)
+            .and_then(|g| g.terminals.get(&edge.from.terminal).copied())
+            .unwrap_or_else(|| fallback_anchor(&edge.from.footprint_id, PinSide::Right));
+        let dst_anchor = geom_by_fp
+            .get(&edge.to.footprint_id)
+            .and_then(|g| g.terminals.get(&edge.to.terminal).copied())
+            .unwrap_or_else(|| fallback_anchor(&edge.to.footprint_id, PinSide::Left));
+
+        let custom_color_attr = edge
+            .custom_color
+            .as_deref()
+            .filter(|c| parse_hex_rgb(c).is_some())
+            .map(|c| format!(" pandora_custom_color=\"{}\"", xml_escape(c)))
+            .unwrap_or_default();
+        let label_offset_attr = edge
+            .label_offset
+            .map(|[dx, dy]| format!(" pandora_label_offset=\"{dx},{dy}\""))
+            .unwrap_or_default();
+        let custom_wps_flag = if edge.waypoints.is_empty() { "0" } else { "1" };
 
         let _ = writeln!(
             out,
-            "        <object id=\"{edge_cell_id}\" label=\"{}\" pandora_kind=\"wire\" pandora_edge_id=\"{}\" pandora_from_fp=\"{}\" pandora_from_terminal=\"{}\" pandora_to_fp=\"{}\" pandora_to_terminal=\"{}\" pandora_via_interconnect=\"{}\" pandora_signal_role=\"{}\">",
+            "        <object id=\"{edge_cell_id}\" label=\"{}\" pandora_kind=\"wire\" pandora_edge_id=\"{}\" pandora_from_fp=\"{}\" pandora_from_terminal=\"{}\" pandora_to_fp=\"{}\" pandora_to_terminal=\"{}\" pandora_via_interconnect=\"{}\" pandora_signal_role=\"{}\" pandora_custom_waypoints=\"{custom_wps_flag}\"{custom_color_attr}{label_offset_attr}>",
             xml_escape(label),
             xml_escape(&edge.id),
             xml_escape(edge.from.footprint_id.as_str()),
@@ -1089,31 +1576,50 @@ pub fn export_drawio_xml(
             xml_escape(via_str),
             xml_escape(edge.signal_role.pps_code()),
         );
+        let dashed_style = if edge.signal_role == SignalRole::Guard {
+            "dashed=1;dashPattern=8 6;"
+        } else {
+            ""
+        };
         let _ = writeln!(
             out,
-            "          <mxCell style=\"edgeStyle=orthogonalEdgeStyle;jettySize=auto;orthogonalLoop=1;rounded=1;html=1;exitX={exit_x:.3};exitY={exit_y:.3};exitDx=0;exitDy=0;entryX={entry_x:.3};entryY={entry_y:.3};entryDx=0;entryDy=0;strokeWidth={};strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
+            "          <mxCell style=\"edgeStyle=orthogonalEdgeStyle;jettySize=auto;orthogonalLoop=1;rounded=1;html=1;exitX={:.3};exitY={:.3};exitDx=0;exitDy=0;entryX={:.3};entryY={:.3};entryDx=0;entryDy=0;{dashed_style}strokeWidth={};strokeColor={};\" edge=\"1\" parent=\"1\" source=\"{src_cell}\" target=\"{dst_cell}\">",
+            src_anchor.norm_x,
+            src_anchor.norm_y,
+            dst_anchor.norm_x,
+            dst_anchor.norm_y,
             if edge.signal_role == SignalRole::InterfaceBus { 1 } else { 2 },
-            edge.signal_role.stroke_color()
+            edge.effective_stroke_color()
         );
-        let auto_waypoints: Vec<[f64; 2]> = if edge.waypoints.is_empty() {
-            let p0_x = sx + sw * exit_x;
-            let p0_y = sy + sh * exit_y;
-            let p1_x = dx + dw * entry_x;
-            let p1_y = dy + dh * entry_y;
-            let lane_offset = ((edge_idx % 5) as f64 - 2.0) * 14.0;
-            let mid_x = (p0_x + p1_x) * 0.5 + lane_offset;
-            if (p0_y - p1_y).abs() < 2.0 {
-                Vec::new()
-            } else {
-                vec![[mid_x, p0_y], [mid_x, p1_y]]
-            }
+        let obstacles: Vec<[f64; 4]> = geom_by_fp
+            .iter()
+            .filter(|(fp, _)| **fp != edge.from.footprint_id && **fp != edge.to.footprint_id)
+            .map(|(_, g)| {
+                [
+                    g.x - 14.0,
+                    g.y - 14.0,
+                    g.x + g.width + 14.0,
+                    g.y + g.height + 14.0,
+                ]
+            })
+            .collect();
+        let routed_waypoints: Vec<[f64; 2]> = if edge.waypoints.is_empty() {
+            compute_orthogonal_wire_waypoints(
+                [src_anchor.abs_x, src_anchor.abs_y],
+                src_anchor.side,
+                [dst_anchor.abs_x, dst_anchor.abs_y],
+                dst_anchor.side,
+                edge.from.footprint_id == edge.to.footprint_id,
+                &obstacles,
+                20.0,
+            )
         } else {
             edge.waypoints
                 .iter()
                 .map(|&[x, y]| [x as f64, y as f64])
                 .collect()
         };
-        if auto_waypoints.is_empty() {
+        if routed_waypoints.is_empty() && edge.label_offset.is_none() {
             let _ = writeln!(
                 out,
                 "            <mxGeometry relative=\"1\" as=\"geometry\" />"
@@ -1123,14 +1629,22 @@ pub fn export_drawio_xml(
                 out,
                 "            <mxGeometry relative=\"1\" as=\"geometry\">"
             );
-            let _ = writeln!(out, "              <Array as=\"points\">");
-            for [wx, wy] in &auto_waypoints {
+            if !routed_waypoints.is_empty() {
+                let _ = writeln!(out, "              <Array as=\"points\">");
+                for [wx, wy] in &routed_waypoints {
+                    let _ = writeln!(
+                        out,
+                        "                <mxPoint x=\"{wx:.1}\" y=\"{wy:.1}\" />"
+                    );
+                }
+                let _ = writeln!(out, "              </Array>");
+            }
+            if let Some([dx, dy]) = edge.label_offset {
                 let _ = writeln!(
                     out,
-                    "                <mxPoint x=\"{wx:.1}\" y=\"{wy:.1}\" />"
+                    "              <mxPoint x=\"{dx}\" y=\"{dy}\" as=\"offset\" />"
                 );
             }
-            let _ = writeln!(out, "              </Array>");
             let _ = writeln!(out, "            </mxGeometry>");
         }
         let _ = writeln!(out, "          </mxCell>");
@@ -1222,8 +1736,14 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
     let mut cell_id_to_fp: BTreeMap<String, FootprintId> = BTreeMap::new();
 
     // First pass: parse all <object ...>...</object> elements.
+    struct PendingDrawioWire {
+        obj_attrs: BTreeMap<String, String>,
+        cell_attrs: BTreeMap<String, String>,
+        waypoints: Vec<[i32; 2]>,
+        label_offset: Option<[i32; 2]>,
+    }
     let mut cursor = 0usize;
-    let mut pending_wires: Vec<(BTreeMap<String, String>, BTreeMap<String, String>)> = Vec::new();
+    let mut pending_wires: Vec<PendingDrawioWire> = Vec::new();
 
     while let Some(rel_start) = xml[cursor..].find("<object") {
         let obj_start = cursor + rel_start;
@@ -1315,14 +1835,69 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
                 });
             }
             Some("wire") => {
-                pending_wires.push((obj_attrs, cell_attrs));
+                // Parse optional <Array as="points"><mxPoint ... /></Array> waypoints and
+                // <mxPoint x="dx" y="dy" as="offset" /> label offset inside the wire <object> body.
+                let mut parsed_wps: Vec<[i32; 2]> = Vec::new();
+                if let Some(arr_s) = body.find("<Array") {
+                    if let Some(arr_e) = body[arr_s..].find("</Array>") {
+                        let arr_slice = &body[arr_s..arr_s + arr_e];
+                        let mut p_cur = 0usize;
+                        while let Some(pt_rel) = arr_slice[p_cur..].find("<mxPoint") {
+                            let pt_s = p_cur + pt_rel;
+                            let Some(pt_e_rel) = arr_slice[pt_s..].find('>') else {
+                                break;
+                            };
+                            let pt_attrs = parse_xml_attrs(&arr_slice[pt_s + 1..pt_s + pt_e_rel]);
+                            if let (Some(x), Some(y)) = (
+                                pt_attrs.get("x").and_then(|v| v.parse::<f64>().ok()),
+                                pt_attrs.get("y").and_then(|v| v.parse::<f64>().ok()),
+                            ) {
+                                parsed_wps.push([x.round() as i32, y.round() as i32]);
+                            }
+                            p_cur = pt_s + pt_e_rel + 1;
+                        }
+                    }
+                }
+                let mut parsed_label_offset: Option<[i32; 2]> = None;
+                let mut p_cur = 0usize;
+                while let Some(pt_rel) = body[p_cur..].find("<mxPoint") {
+                    let pt_s = p_cur + pt_rel;
+                    let Some(pt_e_rel) = body[pt_s..].find('>') else {
+                        break;
+                    };
+                    let pt_attrs = parse_xml_attrs(&body[pt_s + 1..pt_s + pt_e_rel]);
+                    if pt_attrs.get("as").map(String::as_str) == Some("offset") {
+                        if let (Some(x), Some(y)) = (
+                            pt_attrs.get("x").and_then(|v| v.parse::<f64>().ok()),
+                            pt_attrs.get("y").and_then(|v| v.parse::<f64>().ok()),
+                        ) {
+                            parsed_label_offset = Some([x.round() as i32, y.round() as i32]);
+                        }
+                    }
+                    p_cur = pt_s + pt_e_rel + 1;
+                }
+                pending_wires.push(PendingDrawioWire {
+                    obj_attrs,
+                    cell_attrs,
+                    waypoints: parsed_wps,
+                    label_offset: parsed_label_offset,
+                });
             }
             _ => {}
         }
     }
 
     // Second pass: resolve wire endpoints from explicit pandora_* attrs or draw.io source/target cells.
-    for (idx, (obj_attrs, cell_attrs)) in pending_wires.into_iter().enumerate() {
+    for (
+        idx,
+        PendingDrawioWire {
+            obj_attrs,
+            cell_attrs,
+            waypoints: parsed_wps,
+            label_offset: parsed_label_offset,
+        },
+    ) in pending_wires.into_iter().enumerate()
+    {
         let from_fp = obj_attrs
             .get("pandora_from_fp")
             .filter(|s| !s.is_empty())
@@ -1381,6 +1956,44 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
             .cloned()
             .unwrap_or_else(|| format!("W{}", idx + 1));
 
+        let custom_color = obj_attrs
+            .get("pandora_custom_color")
+            .and_then(|c| parse_hex_rgb(c).map(format_hex_rgb))
+            .or_else(|| {
+                cell_attrs.get("style").and_then(|st| {
+                    st.split(';').find_map(|part| {
+                        let (k, v) = part.split_once('=')?;
+                        if k.trim() == "strokeColor" {
+                            let norm = parse_hex_rgb(v).map(format_hex_rgb)?;
+                            if !norm.eq_ignore_ascii_case(signal_role.stroke_color()) {
+                                Some(norm)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                })
+            });
+
+        let label_offset = obj_attrs
+            .get("pandora_label_offset")
+            .and_then(|s| {
+                let (xs, ys) = s.split_once(',')?;
+                Some([
+                    xs.trim().parse::<i32>().ok()?,
+                    ys.trim().parse::<i32>().ok()?,
+                ])
+            })
+            .or(parsed_label_offset);
+
+        let preserve_wps = obj_attrs
+            .get("pandora_custom_waypoints")
+            .map(String::as_str)
+            != Some("0");
+        let waypoints = if preserve_wps { parsed_wps } else { Vec::new() };
+
         edges.push(NetlistEdge {
             id,
             from: TerminalRef::new(from_fp, from_term)?,
@@ -1388,7 +2001,9 @@ pub fn import_drawio_xml(xml: &str) -> Result<ImportedDrawioDiagram, String> {
             via_interconnect,
             signal_role,
             label: obj_attrs.get("label").filter(|s| !s.is_empty()).cloned(),
-            waypoints: Vec::new(),
+            waypoints,
+            custom_color,
+            label_offset,
         });
     }
 
@@ -1522,6 +2137,8 @@ mod tests {
                     signal_role: SignalRole::ForceHi,
                     label: None,
                     waypoints: Vec::new(),
+                    custom_color: None,
+                    label_offset: None,
                 },
                 NetlistEdge {
                     id: "W2".into(),
@@ -1531,6 +2148,8 @@ mod tests {
                     signal_role: SignalRole::ForceLo,
                     label: None,
                     waypoints: Vec::new(),
+                    custom_color: None,
+                    label_offset: None,
                 },
             ],
         };
@@ -1552,6 +2171,8 @@ mod tests {
             signal_role: SignalRole::SenseHi,
             label: None,
             waypoints: Vec::new(),
+            custom_color: None,
+            label_offset: None,
         });
 
         let diff = net_2w.diff(&net_4w);
@@ -1723,5 +2344,76 @@ mod tests {
             .edges
             .iter()
             .any(|e| e.from.terminal == "DIV_LO" && e.to.terminal == "A_LO"));
+    }
+
+    #[test]
+    fn drawio_xml_round_trip_preserves_custom_wire_color_label_offset_and_waypoints() {
+        let (bench, inv, mut netlist) = sample_bench_and_netlist();
+        netlist.nodes[0].port_rotation_deg = 90;
+        netlist.edges[0].custom_color = Some("#ff5722".to_string());
+        netlist.edges[0].label_offset = Some([32, -18]);
+        netlist.edges[0].waypoints = vec![[360, 140], [420, 180]];
+
+        let xml = export_drawio_xml(&netlist, &bench, &inv);
+        assert!(xml.contains("gridSize=\"20\""));
+        assert!(xml.contains("pandora_port_rotation=\"90\""));
+        assert!(xml.contains("pandora_custom_color=\"#ff5722\""));
+        assert!(xml.contains("strokeColor=#ff5722;"));
+        assert!(xml.contains("pandora_label_offset=\"32,-18\""));
+        assert!(xml.contains("<mxPoint x=\"32\" y=\"-18\" as=\"offset\" />"));
+        assert!(xml.contains("pandora_custom_waypoints=\"1\""));
+        // With 90 deg CW rotation on calibrator, Right-edge HI rotates to Bottom edge (exitY=1.000).
+        assert!(xml.contains("exitY=1.000;"));
+
+        let imported = import_drawio_xml(&xml).expect("import draw.io XML");
+        assert!(imported.warnings.is_empty());
+        assert_eq!(imported.netlist.nodes[0].port_rotation_deg, 90);
+        assert_eq!(
+            imported.netlist.edges[0].custom_color.as_deref(),
+            Some("#ff5722")
+        );
+        assert_eq!(imported.netlist.edges[0].label_offset, Some([32, -18]));
+        assert_eq!(
+            imported.netlist.edges[0].waypoints,
+            vec![[360, 140], [420, 180]]
+        );
+        // Uncustomized wire W2 keeps empty waypoints on re-import so auto-routing stays live.
+        assert!(imported.netlist.edges[1].waypoints.is_empty());
+        assert_eq!(imported.netlist.edges[1].custom_color, None);
+        assert_eq!(imported.netlist.edges[1].label_offset, None);
+    }
+
+    #[test]
+    fn orthogonal_wire_routing_avoids_obstructing_blocks_and_respects_pin_sides() {
+        // Horizontal wire from x=300 to x=900 at y=200..260 with an obstacle block at x=480..720, y=140..320.
+        let obs = [[466.0, 126.0, 734.0, 334.0]];
+        let wps = compute_orthogonal_wire_waypoints(
+            [300.0, 200.0],
+            PinSide::Right,
+            [900.0, 260.0],
+            PinSide::Left,
+            false,
+            &obs,
+            20.0,
+        );
+        assert_eq!(wps.len(), 4);
+        // The horizontal bypass lane must sit strictly above (<= 126) or below (>= 334) the obstacle.
+        let lane_y = wps[1][1];
+        assert!(lane_y <= 126.0 || lane_y >= 334.0);
+        assert!((wps[2][1] - lane_y).abs() < 1e-6);
+
+        // Two Bottom-side ports (e.g. IEEE-488 or GUARD) exit downward into a clean shared lane.
+        let bus_wps = compute_orthogonal_wire_waypoints(
+            [200.0, 300.0],
+            PinSide::Bottom,
+            [600.0, 300.0],
+            PinSide::Bottom,
+            false,
+            &[],
+            20.0,
+        );
+        assert_eq!(bus_wps.len(), 2);
+        assert!(bus_wps[0][1] > 300.0);
+        assert!((bus_wps[0][1] - bus_wps[1][1]).abs() < 1e-6);
     }
 }

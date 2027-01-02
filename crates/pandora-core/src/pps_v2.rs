@@ -482,6 +482,8 @@ pub fn parse_pps_v2(raw: &str) -> Result<PpsV2Document, String> {
                         signal_role,
                         label: kv.get("label").cloned(),
                         waypoints: Vec::new(),
+                        custom_color: None,
+                        label_offset: None,
                     });
                 } else if let Some((k, v)) = line.split_once('=') {
                     match k.trim().to_ascii_lowercase().as_str() {

@@ -4,6 +4,21 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.55] - 2027-01-02
+
+### Added
+- **Block Diagram Custom Per-Wire Color Picker (`pandora-core/src/netlist.rs`, `pandora-gui/src/panels/block_diagram.rs`)**:
+  - Added `NetlistEdge::custom_color` (`#rrggbb`), `parse_hex_rgb()`, `format_hex_rgb()`, and `NetlistEdge::effective_stroke_color()` so individual wires can override their default `SignalRole` color.
+  - Added a right-click **Wire Color** picker (10 quick metrology swatches, full sRGB color selector, and **Reset** to role default) in the Block Diagram wire context menu and in the right-hand Inspector's **Selected Wire** panel.
+- **Draggable / Movable Wire Text Labels (`netlist.rs`, `block_diagram.rs`)**:
+  - Added `NetlistEdge::label_offset` (`[dx, dy]` in unscaled canvas coordinates relative to each wire's automatic midpoint anchor) so users can click and drag any wire label to reposition it cleanly without overlapping adjacent leads or blocks.
+  - Rendered a crisp semi-transparent pill behind wire labels with grab/grabbing cursor feedback, right-click wire context menu hit-testing on labels, and a **Reset Label Position** action in both the right-click menu and Inspector.
+
+### Changed
+- **Block Diagram `.drawio` XML Visual Layout Parity (`netlist.rs`, `block_diagram.rs`)**:
+  - Unified `PinSide`, `classify_pin_side()`, `compute_block_geometry()`, and `compute_orthogonal_wire_waypoints()` in `pandora-core` so both the interactive Block Diagram canvas and exported `.drawio` XML (`export_drawio_xml_with_registry`) share identical block dimensions, `port_rotation_deg` terminal anchor coordinates (`exitX`/`exitY`/`entryX`/`entryY`), 20 px grid snapping (`gridSize="20"`), dashed guard shield styling, and obstacle-avoiding orthogonal wire routing.
+  - Upgraded `import_drawio_xml()` to round-trip custom wire colors (`pandora_custom_color` / `strokeColor`), dragged wire label offsets (`pandora_label_offset` / `<mxPoint ... as="offset" />`), and custom wire waypoints (`<Array as="points">`).
+
 ## [0.8.54] - 2027-01-02
 
 ### Added

@@ -14,11 +14,13 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 use pandora_core::{
-    default_layout_for_bench, describe_wiring_group, export_drawio_xml,
-    help_anchor_for_wiring_group, import_drawio_xml, predefined_terminals_for_footprint,
-    synthesize_netlist_for_wiring_group, CableHarnessMode, CalibratorFamily, ConnectionNetlist,
-    EngineCommand, GateCalibrator, GateDecision, NetlistDiff, NetlistEdge, NetlistNodeLayout,
-    OperatorGate, PrimaryReferenceDmm, SignalRole, TerminalRef, WiringGroup,
+    classify_pin_side, compute_orthogonal_wire_waypoints, default_layout_for_bench,
+    describe_wiring_group, export_drawio_xml, export_drawio_xml_with_registry, format_hex_rgb,
+    help_anchor_for_wiring_group, import_drawio_xml, parse_hex_rgb,
+    predefined_terminals_for_footprint, synthesize_netlist_for_wiring_group, CableHarnessMode,
+    CalibratorFamily, ConnectionNetlist, EngineCommand, GateCalibrator, GateDecision, NetlistDiff,
+    NetlistEdge, NetlistNodeLayout, OperatorGate, PinSide, PrimaryReferenceDmm, SignalRole,
+    TerminalRef, WiringGroup,
 };
 use pandora_instruments::{
     BenchSetup, DriverRegistry, FootprintId, FootprintInventory, InstrumentDriver,
@@ -168,6 +170,12 @@ pub struct BlockDiagramState {
     dragging_footprint: Option<FootprintId>,
     /// Active wire pivot being dragged `(edge_id, waypoint_index)`.
     dragging_wire_pivot: Option<(String, usize)>,
+    /// Active wire text label being dragged (`edge_id`).
+    dragging_wire_label: Option<String>,
+    /// Screen-space pointer origin when a wire label drag started.
+    dragging_wire_label_start_pos: Option<Pos2>,
+    /// Initial unscaled canvas `[dx, dy]` label offset when a wire label drag started.
+    dragging_wire_label_start_offset: [i32; 2],
     /// Active manual mouse-wiring origin `(footprint_id, terminal_name)` while dragging from a pin.
     pub wiring_from: Option<(FootprintId, String)>,
     /// Whether the draw.io-style left IAL Library pane is open.
@@ -226,6 +234,9 @@ impl Default for BlockDiagramState {
             selected_edge_id: None,
             dragging_footprint: None,
             dragging_wire_pivot: None,
+            dragging_wire_label: None,
+            dragging_wire_label_start_pos: None,
+            dragging_wire_label_start_offset: [0, 0],
             wiring_from: None,
             show_library: true,
             library_filter: String::new(),
@@ -911,6 +922,8 @@ impl BlockDiagramState {
                         signal_role: SignalRole::InterfaceBus,
                         label: Some(pad_lbl),
                         waypoints: Vec::new(),
+                        custom_color: None,
+                        label_offset: None,
                     });
                 }
             }
@@ -937,6 +950,8 @@ impl BlockDiagramState {
                         signal_role: SignalRole::InterfaceBus,
                         label: Some(pad_lbl),
                         waypoints: Vec::new(),
+                        custom_color: None,
+                        label_offset: None,
                     });
                 }
             }
@@ -1141,6 +1156,8 @@ impl BlockDiagramState {
             signal_role: role.clone(),
             label: None,
             waypoints: Vec::new(),
+            custom_color: None,
+            label_offset: None,
         });
         self.selected_edge_id = Some(id.clone());
         self.user_customized = true;
@@ -1432,6 +1449,17 @@ impl BlockDiagramState {
         export_drawio_xml(&self.active_netlist, &self.bench_setup, &self.inventory)
     }
 
+    /// Exports the active Block Diagram to uncompressed draw.io XML (`<mxfile>`) using the
+    /// live IAL [`DriverRegistry`] so terminal pin anchors match the canvas 1-to-1.
+    pub fn export_drawio_string_with_registry(&self, registry: &DriverRegistry) -> String {
+        export_drawio_xml_with_registry(
+            &self.active_netlist,
+            &self.bench_setup,
+            &self.inventory,
+            registry,
+        )
+    }
+
     /// Imports a draw.io XML string, updating the active netlist (positions + wires) and any
     /// newly discovered instrument footprints.
     pub fn import_drawio_str(&mut self, xml: &str) -> Result<Vec<String>, String> {
@@ -1533,6 +1561,83 @@ pub fn signal_role_theme_colors(role: &SignalRole, is_dark: bool) -> (Color32, O
         (SignalRole::Aux | SignalRole::Custom(_), true) => (Color32::from_rgb(148, 163, 184), None),
         (SignalRole::Aux | SignalRole::Custom(_), false) => (Color32::from_rgb(71, 85, 105), None),
     }
+}
+
+/// Curated quick-pick metrology wire color swatches for the Block Diagram wire color picker.
+const WIRE_COLOR_SWATCHES: [(&str, [u8; 3]); 10] = [
+    ("Red (HI)", [211, 47, 47]),
+    ("Orange (Earth)", [230, 126, 34]),
+    ("Amber (Sense HI)", [234, 179, 8]),
+    ("Green (Sense LO)", [34, 197, 94]),
+    ("Teal (Short)", [6, 182, 212]),
+    ("Blue (Guard)", [59, 130, 246]),
+    ("Purple (Coax)", [168, 85, 247]),
+    ("Pink", [236, 72, 153]),
+    ("Light Grey (LO Dark)", [226, 232, 240]),
+    ("Charcoal (LO Light)", [30, 41, 59]),
+];
+
+/// Resolves the effective `(primary, optional_secondary)` canvas stroke colors for a wire,
+/// honoring any user-selected `edge.custom_color` override.
+fn effective_wire_colors(edge: &NetlistEdge, is_dark: bool) -> (Color32, Option<Color32>) {
+    if let Some(ref hex) = edge.custom_color {
+        if let Some([r, g, b]) = parse_hex_rgb(hex) {
+            return (Color32::from_rgb(r, g, b), None);
+        }
+    }
+    signal_role_theme_colors(&edge.signal_role, is_dark)
+}
+
+/// Renders an inline wire color swatch palette + full sRGB color picker + reset button.
+fn show_wire_color_picker_ui(
+    ui: &mut egui::Ui,
+    edge: &mut NetlistEdge,
+    is_dark: bool,
+    user_customized: &mut bool,
+) {
+    ui.label(RichText::new("Wire Color").small().strong());
+    let (cur_col, _) = effective_wire_colors(edge, is_dark);
+    let mut rgb = [cur_col.r(), cur_col.g(), cur_col.b()];
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for (name, sw_rgb) in WIRE_COLOR_SWATCHES {
+            let sw_col = Color32::from_rgb(sw_rgb[0], sw_rgb[1], sw_rgb[2]);
+            let is_active = edge.custom_color.as_deref().and_then(parse_hex_rgb) == Some(sw_rgb);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(3), sw_col);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(3),
+                Stroke::new(
+                    if is_active { 2.0_f32 } else { 1.0_f32 },
+                    if is_active {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_gray(120)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            if resp.on_hover_text(name).clicked() {
+                edge.custom_color = Some(format_hex_rgb(sw_rgb));
+                *user_customized = true;
+            }
+        }
+    });
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Custom:").small());
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            edge.custom_color = Some(format_hex_rgb(rgb));
+            *user_customized = true;
+        }
+        if edge.custom_color.is_some() && ui.small_button("Reset").clicked() {
+            edge.custom_color = None;
+            *user_customized = true;
+        }
+    });
 }
 
 /// Builds a rounded-corner polyline from `raw_pts` by replacing interior pivot vertices with
@@ -2430,7 +2535,9 @@ impl BlockDiagramPanel {
                         let dir_opt = init_dir.exists().then_some(init_dir.as_path());
                         match pick_save_drawio_xml(dir_opt, "pandora_block_diagram.drawio") {
                             DialogOutcome::Selected(path) => {
-                                let xml = app.block_diagram.export_drawio_string();
+                                let xml = app
+                            .block_diagram
+                            .export_drawio_string_with_registry(&app.driver_registry);
                                 match std::fs::write(&path, xml) {
                                     Ok(()) => {
                                         app.block_diagram.drawio_path_text =
@@ -2636,7 +2743,9 @@ impl BlockDiagramPanel {
                     );
                     if ui.button("Save XML").clicked() {
                         let p = PathBuf::from(app.block_diagram.drawio_path_text.trim());
-                        let xml = app.block_diagram.export_drawio_string();
+                        let xml = app
+                            .block_diagram
+                            .export_drawio_string_with_registry(&app.driver_registry);
                         match std::fs::write(&p, xml) {
                             Ok(()) => {
                                 app.block_diagram.status_banner = Some((
@@ -2786,63 +2895,6 @@ impl BlockDiagramPanel {
 
                 // Compute screen-space block rects and fixed always-visible predefined terminal
                 // pin anchor positions for every instrument, interface, and interconnect block.
-                #[derive(Clone, Copy, PartialEq, Eq)]
-                enum PinSide {
-                    Left,
-                    Top,
-                    Right,
-                    Bottom,
-                }
-                impl PinSide {
-                    fn rotate_cw(self, deg: u16) -> Self {
-                        let steps = (deg / 90) % 4;
-                        let mut s = self;
-                        for _ in 0..steps {
-                            s = match s {
-                                Self::Left => Self::Top,
-                                Self::Top => Self::Right,
-                                Self::Right => Self::Bottom,
-                                Self::Bottom => Self::Left,
-                            };
-                        }
-                        s
-                    }
-                }
-                let classify_pin_side = |term: &str,
-                                         is_dut: bool,
-                                         is_interface: bool,
-                                         has_rear_ports: bool|
-                 -> PinSide {
-                    let up = term.to_ascii_uppercase();
-                    // Rear instrument ports always sit on the right edge of the block.
-                    if up.starts_with("REAR_") {
-                        return PinSide::Right;
-                    }
-                    // Communications (IEEE-488, RS232, LAN, USB) plus Earth and Guard always group
-                    // together on the communications/bottom edge (not mixed with analog signal ports).
-                    if up == "IEEE-488"
-                        || up == "RS232"
-                        || up == "LAN"
-                        || up == "USB"
-                        || up == "EARTH"
-                        || up == "GND"
-                        || up == "GUARD"
-                    {
-                        return PinSide::Bottom;
-                    }
-                    if is_interface {
-                        return PinSide::Left;
-                    }
-                    if has_rear_ports {
-                        return PinSide::Left;
-                    }
-                    if is_dut {
-                        PinSide::Right
-                    } else {
-                        PinSide::Left
-                    }
-                };
-
                 let mut block_rects: BTreeMap<FootprintId, Rect> = BTreeMap::new();
                 let mut terminal_pos: BTreeMap<(FootprintId, String), Pos2> = BTreeMap::new();
                 let mut terminal_side: BTreeMap<(FootprintId, String), PinSide> = BTreeMap::new();
@@ -3028,6 +3080,124 @@ impl BlockDiagramPanel {
                     None
                 };
 
+                // Helper to compute effective rendered waypoints for an edge in screen space,
+                // using shared obstacle-avoiding orthogonal routing identical to `.drawio` export.
+                let compute_edge_screen_wps = |edge: &NetlistEdge, p1: Pos2, p2: Pos2| -> Vec<Pos2> {
+                    if !edge.waypoints.is_empty() {
+                        return edge
+                            .waypoints
+                            .iter()
+                            .map(|[wx, wy]| {
+                                origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom)
+                            })
+                            .collect();
+                    }
+                    let s1 = terminal_side
+                        .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone()))
+                        .copied()
+                        .unwrap_or(PinSide::Right);
+                    let s2 = terminal_side
+                        .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone()))
+                        .copied()
+                        .unwrap_or(PinSide::Left);
+                    let p1_unscaled = [
+                        ((p1.x - origin.x) / zoom) as f64,
+                        ((p1.y - origin.y) / zoom) as f64,
+                    ];
+                    let p2_unscaled = [
+                        ((p2.x - origin.x) / zoom) as f64,
+                        ((p2.y - origin.y) / zoom) as f64,
+                    ];
+                    let obstacles: Vec<[f64; 4]> = block_rects
+                        .iter()
+                        .filter(|(fp, _)| {
+                            **fp != edge.from.footprint_id && **fp != edge.to.footprint_id
+                        })
+                        .map(|(_, r)| {
+                            [
+                                ((r.left() - origin.x) / zoom) as f64 - 14.0,
+                                ((r.top() - origin.y) / zoom) as f64 - 14.0,
+                                ((r.right() - origin.x) / zoom) as f64 + 14.0,
+                                ((r.bottom() - origin.y) / zoom) as f64 + 14.0,
+                            ]
+                        })
+                        .collect();
+                    compute_orthogonal_wire_waypoints(
+                        p1_unscaled,
+                        s1,
+                        p2_unscaled,
+                        s2,
+                        edge.from.footprint_id == edge.to.footprint_id,
+                        &obstacles,
+                        20.0,
+                    )
+                    .into_iter()
+                    .map(|[wx, wy]| origin + Vec2::new(wx as f32 * zoom, wy as f32 * zoom))
+                    .collect()
+                };
+
+                // Helper to compute a wire's label text, screen position, and hit-test rect.
+                let compute_wire_label_layout =
+                    |edge: &NetlistEdge, p1: Pos2, p2: Pos2, wps: &[Pos2], is_new_connect: bool| {
+                        let is_guard = edge.signal_role == SignalRole::Guard;
+                        let lbl = edge.label.clone().unwrap_or_else(|| {
+                            if is_guard {
+                                "GUARD (1-end float)".to_string()
+                            } else {
+                                edge.signal_role.pps_code().to_string()
+                            }
+                        });
+                        let tag = if is_new_connect {
+                            format!("+ {lbl}")
+                        } else {
+                            lbl
+                        };
+                        let base_pos = if wps.len() >= 2 {
+                            let mid = wps.len() / 2;
+                            let a = wps[mid - 1];
+                            let b = wps[mid];
+                            Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 8.0 * zoom)
+                        } else if let Some(&mid_wp) = wps.first() {
+                            Pos2::new(mid_wp.x, mid_wp.y - 10.0 * zoom)
+                        } else {
+                            Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8.0 * zoom)
+                        };
+                        let off = edge.label_offset.unwrap_or([0, 0]);
+                        let label_pos =
+                            base_pos + Vec2::new(off[0] as f32 * zoom, off[1] as f32 * zoom);
+                        let font_sz = (10.0 * zoom).clamp(8.0, 13.0);
+                        let est_w = (tag.chars().count() as f32 * font_sz * 0.62)
+                            .max(36.0 * zoom)
+                            + 10.0 * zoom;
+                        let est_h = (font_sz + 6.0 * zoom).max(16.0);
+                        let rect = Rect::from_center_size(label_pos, Vec2::new(est_w, est_h));
+                        (tag, label_pos, rect, font_sz)
+                    };
+
+                let connect_ids: Vec<&str> = active_diff
+                    .map(|d| d.edges_to_connect.iter().map(|e| e.id.as_str()).collect())
+                    .unwrap_or_default();
+
+                let find_wire_label_at = |edges: &[NetlistEdge], pos: Pos2| -> Option<String> {
+                    for edge in edges.iter().rev() {
+                        let (Some(&p1), Some(&p2)) = (
+                            terminal_pos
+                                .get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone())),
+                            terminal_pos
+                                .get(&(edge.to.footprint_id.clone(), edge.to.terminal.clone())),
+                        ) else {
+                            continue;
+                        };
+                        let wps = compute_edge_screen_wps(edge, p1, p2);
+                        let is_new = connect_ids.contains(&edge.id.as_str());
+                        let (_, _, rect, _) = compute_wire_label_layout(edge, p1, p2, &wps, is_new);
+                        if rect.expand(3.0).contains(pos) {
+                            return Some(edge.id.clone());
+                        }
+                    }
+                    None
+                };
+
                 // Helper to locate a wire edge near `pos` (either an existing pivot or the nearest
                 // polyline segment index `0..=waypoints.len()`, so dragging any segment to the left,
                 // right, or between existing pivots inserts the new pivot in place like draw.io).
@@ -3050,23 +3220,24 @@ impl BlockDiagramPanel {
                             ) else {
                                 continue;
                             };
-                            let wps: Vec<Pos2> = edge
-                                .waypoints
-                                .iter()
-                                .map(|[wx, wy]| {
-                                    origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom)
-                                })
-                                .collect();
-                            for (wi, &wp) in wps.iter().enumerate() {
-                                if wp.distance(pos) <= radius * 1.15 {
-                                    return Some((edge.id.clone(), WireHit::ExistingPivot(wi)));
+                            let wps = compute_edge_screen_wps(edge, p1, p2);
+                            if !edge.waypoints.is_empty() {
+                                for (wi, &wp) in wps.iter().enumerate() {
+                                    if wp.distance(pos) <= radius * 1.15 {
+                                        return Some((edge.id.clone(), WireHit::ExistingPivot(wi)));
+                                    }
                                 }
                             }
                             if let Some((seg_idx, dist)) =
                                 find_nearest_segment_index(p1, &wps, p2, pos, radius)
                             {
+                                let insert_idx = if edge.waypoints.is_empty() {
+                                    0
+                                } else {
+                                    seg_idx
+                                };
                                 if best_seg.as_ref().map_or(true, |(_, _, bd)| dist < *bd) {
-                                    best_seg = Some((edge.id.clone(), seg_idx, dist));
+                                    best_seg = Some((edge.id.clone(), insert_idx, dist));
                                 }
                             }
                         }
@@ -3075,8 +3246,17 @@ impl BlockDiagramPanel {
 
                 let mut netlist_or_bench_changed = false;
 
-                // Handle pointer drag: pin drag => manual wiring; block drag => move block;
-                // wire segment drag => create/move rounded-corner pivot waypoint at grabbed segment!
+                // Show grab cursor when hovering or dragging a movable wire text label.
+                if app.block_diagram.dragging_wire_label.is_some() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if let Some(hpos) = response.hover_pos() {
+                    if find_wire_label_at(&app.block_diagram.active_netlist.edges, hpos).is_some() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                }
+
+                // Handle pointer drag: pin drag => manual wiring; wire label drag => move wire label;
+                // block drag => move block; wire segment drag => create/move rounded-corner pivot!
                 const GRID_SNAP: f64 = 20.0;
                 if response.drag_started_by(egui::PointerButton::Primary) {
                     let start_pos = ui
@@ -3085,11 +3265,29 @@ impl BlockDiagramPanel {
                     if let Some(pos) = start_pos {
                         app.block_diagram.dragging_footprint = None;
                         app.block_diagram.dragging_wire_pivot = None;
+                        app.block_diagram.dragging_wire_label = None;
+                        app.block_diagram.dragging_wire_label_start_pos = None;
                         app.block_diagram.wiring_from = None;
                         if let Some((pin_fp, pin_term, _)) = find_pin_near(pos, 18.0 * zoom) {
                             app.block_diagram.wiring_from = Some((pin_fp.clone(), pin_term));
                             app.block_diagram.selected_footprint = Some(pin_fp);
                             app.block_diagram.selected_edge_id = None;
+                        } else if let Some(edge_id) =
+                            find_wire_label_at(&app.block_diagram.active_netlist.edges, pos)
+                        {
+                            let init_off = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter()
+                                .find(|e| e.id == edge_id)
+                                .and_then(|e| e.label_offset)
+                                .unwrap_or([0, 0]);
+                            app.block_diagram.dragging_wire_label = Some(edge_id.clone());
+                            app.block_diagram.dragging_wire_label_start_pos = Some(pos);
+                            app.block_diagram.dragging_wire_label_start_offset = init_off;
+                            app.block_diagram.selected_edge_id = Some(edge_id);
+                            app.block_diagram.selected_footprint = None;
                         } else if let Some(fp_id) = find_block_at(pos) {
                             app.block_diagram.dragging_footprint = Some(fp_id.clone());
                             app.block_diagram.selected_footprint = Some(fp_id);
@@ -3131,7 +3329,27 @@ impl BlockDiagramPanel {
                 if response.dragged_by(egui::PointerButton::Primary)
                     && app.block_diagram.wiring_from.is_none()
                 {
-                    if let Some((ref edge_id, wp_idx)) = app.block_diagram.dragging_wire_pivot {
+                    if let (Some(ref edge_id), Some(start_pos), Some(pos)) = (
+                        app.block_diagram.dragging_wire_label.clone(),
+                        app.block_diagram.dragging_wire_label_start_pos,
+                        response.interact_pointer_pos(),
+                    ) {
+                        let [sx, sy] = app.block_diagram.dragging_wire_label_start_offset;
+                        let dx = sx + ((pos.x - start_pos.x) / zoom).round() as i32;
+                        let dy = sy + ((pos.y - start_pos.y) / zoom).round() as i32;
+                        if let Some(edge) = app
+                            .block_diagram
+                            .active_netlist
+                            .edges
+                            .iter_mut()
+                            .find(|e| &e.id == edge_id)
+                        {
+                            edge.label_offset = Some([dx, dy]);
+                            app.block_diagram.user_customized = true;
+                        }
+                    } else if let Some((ref edge_id, wp_idx)) =
+                        app.block_diagram.dragging_wire_pivot
+                    {
                         if let Some(pos) = response.interact_pointer_pos() {
                             if let Some(edge) = app
                                 .block_diagram
@@ -3204,11 +3422,18 @@ impl BlockDiagramPanel {
                     }
                     app.block_diagram.dragging_footprint = None;
                     app.block_diagram.dragging_wire_pivot = None;
+                    app.block_diagram.dragging_wire_label = None;
+                    app.block_diagram.dragging_wire_label_start_pos = None;
                 }
                 if response.clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
                         app.block_diagram.selected_footprints.clear();
-                        if let Some(hit) = find_block_at(pos) {
+                        if let Some(eid) =
+                            find_wire_label_at(&app.block_diagram.active_netlist.edges, pos)
+                        {
+                            app.block_diagram.selected_edge_id = Some(eid);
+                            app.block_diagram.selected_footprint = None;
+                        } else if let Some(hit) = find_block_at(pos) {
                             app.block_diagram.selected_footprint = Some(hit);
                             app.block_diagram.selected_edge_id = None;
                         } else if let Some((eid, _)) = find_wire_near(
@@ -3291,7 +3516,14 @@ impl BlockDiagramPanel {
                 }
                 if response.secondary_clicked() {
                     if let Some(pos) = response.interact_pointer_pos() {
-                        if let Some(fp_id) = find_block_at(pos) {
+                        if let Some(eid) =
+                            find_wire_label_at(&app.block_diagram.active_netlist.edges, pos)
+                        {
+                            app.block_diagram.selected_edge_id = Some(eid.clone());
+                            app.block_diagram.selected_footprint = None;
+                            app.block_diagram.context_menu_target =
+                                Some(BlockDiagramContextTarget::Wire(eid));
+                        } else if let Some(fp_id) = find_block_at(pos) {
                             app.block_diagram.selected_footprint = Some(fp_id.clone());
                             app.block_diagram.selected_edge_id = None;
                             app.block_diagram.context_menu_target =
@@ -3311,13 +3543,9 @@ impl BlockDiagramPanel {
                     }
                 }
 
-                // Draw active point-to-point netlist wires (direct straight lines by default,
-                // or rounded-corner pivoted polylines when waypoints are present).
+                // Draw active point-to-point netlist wires (shared obstacle-avoiding orthogonal
+                // routing by default, or user-dragged rounded-corner pivoted polylines).
                 // Disconnected wires are intentionally omitted (no ghost dashed disconnect lines).
-                let connect_ids: Vec<&str> = active_diff
-                    .map(|d| d.edges_to_connect.iter().map(|e| e.id.as_str()).collect())
-                    .unwrap_or_default();
-
                 for edge in &app.block_diagram.active_netlist.edges {
                     let Some(&p1) =
                         terminal_pos.get(&(edge.from.footprint_id.clone(), edge.from.terminal.clone()))
@@ -3336,8 +3564,7 @@ impl BlockDiagramPanel {
                         == Some(edge.id.as_str());
                     let is_new_connect = connect_ids.contains(&edge.id.as_str());
                     let is_bus = edge.signal_role == SignalRole::InterfaceBus;
-                    let (base_col, sec_col) =
-                        signal_role_theme_colors(&edge.signal_role, pal.is_dark);
+                    let (base_col, sec_col) = effective_wire_colors(edge, pal.is_dark);
                     let stroke_w = if is_bus {
                         if is_selected { 2.4 } else { 1.4 }
                     } else if is_selected {
@@ -3348,65 +3575,7 @@ impl BlockDiagramPanel {
                         2.5
                     };
 
-                    let mut wps: Vec<Pos2> = edge
-                        .waypoints
-                        .iter()
-                        .map(|[wx, wy]| origin + Vec2::new(*wx as f32 * zoom, *wy as f32 * zoom))
-                        .collect();
-                    // Self-loop (e.g. 4-terminal zero short on one instrument): add a clean outer pivot if empty.
-                    if wps.is_empty() && edge.from.footprint_id == edge.to.footprint_id {
-                        let out_x = p1.x - 36.0 * zoom;
-                        wps.push(Pos2::new(out_x, (p1.y + p2.y) * 0.5));
-                    } else if wps.is_empty() && (p1.x - p2.x).abs() > 8.0 && (p1.y - p2.y).abs() > 8.0 {
-                        // Default orthogonal rounded-corner routing that avoids obstructing blocks.
-                        let mut mid_x = (p1.x + p2.x) * 0.5;
-                        let y_lo = p1.y.min(p2.y);
-                        let y_hi = p1.y.max(p2.y);
-                        let pad = 14.0 * zoom;
-                        let obstacles: Vec<egui::Rect> = block_rects
-                            .iter()
-                            .filter(|(fp, _)| {
-                                **fp != edge.from.footprint_id && **fp != edge.to.footprint_id
-                            })
-                            .map(|(_, r)| r.expand(pad))
-                            .collect();
-                        let v_blocked = |x: f32| {
-                            obstacles
-                                .iter()
-                                .any(|r| x >= r.left() && x <= r.right() && y_hi >= r.top() && y_lo <= r.bottom())
-                        };
-                        if v_blocked(mid_x) {
-                            // Try routing cleanly around obstructing blocks via top or bottom clear lane.
-                            let top_clear = obstacles
-                                .iter()
-                                .map(|r| r.top())
-                                .fold(y_lo, f32::min)
-                                - 12.0 * zoom;
-                            let bot_clear = obstacles
-                                .iter()
-                                .map(|r| r.bottom())
-                                .fold(y_hi, f32::max)
-                                + 12.0 * zoom;
-                            let lane_y = if (p1.y - top_clear).abs() <= (p1.y - bot_clear).abs() {
-                                top_clear
-                            } else {
-                                bot_clear
-                            };
-                            let stub = 20.0 * zoom * if p2.x >= p1.x { 1.0 } else { -1.0 };
-                            wps.push(Pos2::new(p1.x + stub, p1.y));
-                            wps.push(Pos2::new(p1.x + stub, lane_y));
-                            wps.push(Pos2::new(p2.x - stub, lane_y));
-                            wps.push(Pos2::new(p2.x - stub, p2.y));
-                        } else {
-                            // Snap vertical channel to 20px grid when unobstructed.
-                            let grid_px = 20.0 * zoom;
-                            if grid_px > 1.0 {
-                                mid_x = origin.x + ((mid_x - origin.x) / grid_px).round() * grid_px;
-                            }
-                            wps.push(Pos2::new(mid_x, p1.y));
-                            wps.push(Pos2::new(mid_x, p2.y));
-                        }
-                    }
+                    let wps = compute_edge_screen_wps(edge, p1, p2);
 
                     let is_guard = edge.signal_role == SignalRole::Guard;
                     // For guarded shields, terminate the shield cleanly short of the destination
@@ -3513,36 +3682,46 @@ impl BlockDiagramPanel {
                         }
                     }
 
-                    let lbl = edge.label.clone().unwrap_or_else(|| {
-                        if is_guard {
-                            "GUARD (1-end float)".to_string()
-                        } else {
-                            edge.signal_role.pps_code().to_string()
-                        }
-                    });
-                    let tag = if is_new_connect {
-                        format!("+ {lbl}")
+                    let (tag, label_pos, label_rect, font_sz) =
+                        compute_wire_label_layout(edge, p1, p2, &wps, is_new_connect);
+                    let is_dragging_lbl =
+                        app.block_diagram.dragging_wire_label.as_deref() == Some(edge.id.as_str());
+                    let is_hovered_lbl = response
+                        .hover_pos()
+                        .is_some_and(|hp| label_rect.expand(3.0).contains(hp));
+                    let lbl_bg = if pal.is_dark {
+                        Color32::from_rgba_unmultiplied(15, 23, 42, 205)
                     } else {
-                        lbl
+                        Color32::from_rgba_unmultiplied(248, 250, 252, 220)
                     };
-                    let label_pos = if wps.len() >= 2 {
-                        let mid = wps.len() / 2;
-                        let a = wps[mid - 1];
-                        let b = wps[mid];
-                        Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 8.0 * zoom)
-                    } else if let Some(&mid_wp) = wps.first() {
-                        Pos2::new(mid_wp.x, mid_wp.y - 10.0 * zoom)
-                    } else {
-                        Pos2::new((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5 - 8.0 * zoom)
-                    };
+                    painter.rect_filled(label_rect, CornerRadius::same(4), lbl_bg);
+                    if is_dragging_lbl || is_selected || is_hovered_lbl {
+                        painter.rect_stroke(
+                            label_rect,
+                            CornerRadius::same(4),
+                            Stroke::new(
+                                if is_dragging_lbl || is_selected {
+                                    1.4_f32
+                                } else {
+                                    1.0_f32
+                                },
+                                if is_dragging_lbl || is_selected {
+                                    base_col
+                                } else {
+                                    pal.border
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                    }
                     painter.text(
                         label_pos,
                         Align2::CENTER_CENTER,
                         tag,
-                        FontId::monospace((10.0 * zoom).clamp(8.0, 13.0)),
+                        FontId::monospace(font_sz),
                         if is_new_connect {
                             pal.good
-                        } else if is_bus {
+                        } else if is_bus || edge.custom_color.is_some() {
                             base_col
                         } else {
                             pal.text_primary
@@ -3950,7 +4129,37 @@ impl BlockDiagramPanel {
                     BlockDiagramContextTarget::Wire(ref edge_id) => {
                         ui.label(RichText::new(format!("Wire {edge_id}")).strong());
                         ui.separator();
-                        if ui.button("Reset to Straight Line").clicked() {
+                        let mut has_label_offset = false;
+                        if let Some(e) = app
+                            .block_diagram
+                            .active_netlist
+                            .edges
+                            .iter_mut()
+                            .find(|e| &e.id == edge_id)
+                        {
+                            show_wire_color_picker_ui(
+                                ui,
+                                e,
+                                pal.is_dark,
+                                &mut app.block_diagram.user_customized,
+                            );
+                            has_label_offset = e.label_offset.is_some();
+                        }
+                        ui.separator();
+                        if has_label_offset && ui.button("Reset Label Position").clicked() {
+                            if let Some(e) = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter_mut()
+                                .find(|e| &e.id == edge_id)
+                            {
+                                e.label_offset = None;
+                                app.block_diagram.user_customized = true;
+                            }
+                            ui.close_menu();
+                        }
+                        if ui.button("Reset to Auto Orthogonal Route").clicked() {
                             if let Some(e) = app
                                 .block_diagram
                                 .active_netlist
@@ -4613,6 +4822,50 @@ impl BlockDiagramPanel {
                             app.propagate_diagram_to_bench_and_params();
                         }
 
+                        if let Some(sel_eid) = app.block_diagram.selected_edge_id.clone() {
+                            if let Some(edge) = app
+                                .block_diagram
+                                .active_netlist
+                                .edges
+                                .iter_mut()
+                                .find(|e| e.id == sel_eid)
+                            {
+                                ui.add_space(6.0);
+                                Frame::NONE
+                                    .fill(pal.card_bg)
+                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(format!("Selected Wire: {}", edge.id))
+                                                .strong()
+                                                .size(12.0),
+                                        );
+                                        show_wire_color_picker_ui(
+                                            ui,
+                                            edge,
+                                            pal.is_dark,
+                                            &mut app.block_diagram.user_customized,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            if edge.label_offset.is_some()
+                                                && ui.small_button("Reset Label Pos").clicked()
+                                            {
+                                                edge.label_offset = None;
+                                                app.block_diagram.user_customized = true;
+                                            }
+                                            if !edge.waypoints.is_empty()
+                                                && ui.small_button("Reset Route").clicked()
+                                            {
+                                                edge.waypoints.clear();
+                                                app.block_diagram.user_customized = true;
+                                            }
+                                        });
+                                    });
+                            }
+                        }
+
                         // Quick Add Wire
                         ui.add_space(6.0);
                         egui::CollapsingHeader::new("Add Point-to-Point Wire")
@@ -4721,6 +4974,8 @@ impl BlockDiagramPanel {
                                                 signal_role: app.block_diagram.new_wire_role.clone(),
                                                 label: None,
                                                 waypoints: Vec::new(),
+                                                custom_color: None,
+                                                label_offset: None,
                                             });
                                             app.block_diagram.user_customized = true;
                                             app.propagate_diagram_to_bench_and_params();
@@ -5023,7 +5278,9 @@ mod tests {
         app.config.set_ac_transfer_standard_enabled(false, None);
         app.sync_block_diagram(true);
 
-        let xml = app.block_diagram.export_drawio_string();
+        let xml = app
+            .block_diagram
+            .export_drawio_string_with_registry(&app.driver_registry);
         assert!(xml.contains("FP_CAL_4808_A"));
         assert!(xml.contains("FP_DMM_1281_A"));
         assert!(
