@@ -38,7 +38,44 @@ pub struct Datron1281SelfTestResult {
     pub timestamp: DateTime<Utc>,
 }
 
-/// Outcome of a Datron 1281 calibration step (`*CAL?`, `ZERO?`, or `CAL <value>`).
+/// Special calibration subsystem target for Datron 1281 `CHSE?` under `ENBCAL SPECIAL`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Datron1281SpecialTarget {
+    /// A-D converter multi-resolution alignment (`CHSE? ADC`).
+    Adc,
+    /// Analog output DAC calibration (`CHSE? DAC`; requires analog output looped to input).
+    Dac,
+    /// Frequency counter calibration (`CHSE? FREQ`; requires AC option + external reference).
+    Freq,
+}
+
+impl Datron1281SpecialTarget {
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Adc => "ADC",
+            Self::Dac => "DAC",
+            Self::Freq => "FREQ",
+        }
+    }
+}
+
+/// Options for the OEM Datron 1281 Special Internal Calibration workflow.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Datron1281SpecialInternalOptions {
+    pub passnumber: String,
+    pub clear_selfcal_memory: bool,
+    pub chse_adc: bool,
+    pub chse_dac: bool,
+    pub chse_freq: bool,
+    /// Optional mains line-frequency synchronization (`Some(50)` or `Some(60)`).
+    pub line_freq_hz: Option<u8>,
+    pub run_source_cal: bool,
+    pub run_selfcal: bool,
+    pub enable_selfcorr_after: bool,
+    pub date_stamp: Option<String>,
+}
+
+/// Outcome of a Datron 1281 calibration step (`*CAL?`, `CHSE?`, `SRCE_CAL?`, or `CAL? <value>`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Datron1281CalStepResult {
     pub passed: bool,
@@ -358,11 +395,149 @@ impl Datron1281Driver {
         self.run_external_cal_point(setup_cmd, Some(certified_value))
     }
 
-    /// Executes the Datron 1281 **Special Internal** calibration procedure:
-    /// `ENBCAL SPECIAL[,<pass>]` -> optional `CLRMEM SELF` -> optional `SRCE_CAL?` -> `*CAL?` ->
-    /// optional `SELFCORR ON` -> `EXITCAL ["<date>"]`.
+    /// Queries the active mains line-frequency synchronization (`LINEF?` -> 50 or 60 Hz).
+    pub fn query_line_frequency(&mut self) -> Result<u8, Datron1281Error> {
+        let raw = self.link.query("LINEF?", self.io_timeout)?;
+        raw.trim()
+            .parse::<u8>()
+            .map_err(|_| Datron1281Error::Parse(format!("invalid LINEF? reply `{}`", raw.trim())))
+    }
+
+    /// Sets mains line-frequency synchronization (`LINEF 50` or `LINEF 60`) under `ENBCAL SPECIAL`.
+    pub fn set_line_frequency(&mut self, hz: u8) -> Result<(), Datron1281Error> {
+        if hz != 50 && hz != 60 {
+            return Err(Datron1281Error::InvalidParameter(format!(
+                "Datron 1281 LINEF must be 50 or 60 Hz (got {hz})"
+            )));
+        }
+        self.link.write(&format!("LINEF {hz}"), self.io_timeout)?;
+        let errors = self.drain_errors().unwrap_or_default();
+        if !errors.is_empty() {
+            return Err(Datron1281Error::Errors(errors));
+        }
+        Ok(())
+    }
+
+    /// Triggers a Datron 1281 Special Calibration (`CHSE? ADC`, `CHSE? DAC`, or `CHSE? FREQ`)
+    /// under `ENBCAL SPECIAL`.
+    pub fn run_special_chse(
+        &mut self,
+        target: Datron1281SpecialTarget,
+    ) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        let cmd = format!("CHSE? {}", target.token());
+        let tmo = if self.is_simulated_endpoint() {
+            Duration::from_secs(5)
+        } else {
+            self.io_timeout.max(Duration::from_secs(600))
+        };
+        let raw = self.link.query(&cmd, tmo)?;
+        let code = raw.trim().parse::<i32>().unwrap_or(-1);
+        let errors = self.drain_errors().unwrap_or_default();
+        let passed = code == 0 && errors.is_empty();
+        if !passed {
+            if !errors.is_empty() {
+                return Err(Datron1281Error::Errors(errors));
+            }
+            return Err(Datron1281Error::Parse(format!(
+                "Datron 1281 `{cmd}` returned non-zero status `{}`",
+                raw.trim()
+            )));
+        }
+        Ok(Datron1281CalStepResult {
+            passed,
+            code,
+            raw_reply: raw.trim().to_string(),
+            errors,
+            timestamp: Utc::now(),
+        })
+    }
+
+    /// Executes the OEM Datron 1281 **Special Internal** calibration procedure with proper scope
+    /// transitions:
+    /// 1. `ENBCAL SPECIAL[,<pass>]` -> optional `LINEF 50|60` -> optional `CLRMEM SELF` ->
+    ///    `CHSE? ADC` / `CHSE? DAC` / `CHSE? FREQ` -> `EXITCAL`
+    /// 2. Optional `ENBCAL EXTNL[,<pass>]` -> `SRCE_CAL?` -> `EXITCAL`
+    /// 3. Optional `ENBCAL SELF[,<pass>]` -> `*CAL?` -> `EXITCAL ["<date>"]`
+    /// 4. Optional `SELFCORR ON`
     ///
     /// Always re-locks calibration via `EXITCAL` on error paths as well.
+    pub fn run_special_internal_cal_with_options(
+        &mut self,
+        opts: &Datron1281SpecialInternalOptions,
+    ) -> Result<Datron1281CalStepResult, Datron1281Error> {
+        let pass = opts.passnumber.trim();
+        let stamp_opt = opts
+            .date_stamp
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut last_step: Option<Datron1281CalStepResult> = None;
+
+        // Phase 1: ENBCAL SPECIAL (LINEF / CLRMEM SELF / CHSE? ADC|DAC|FREQ) -> EXITCAL
+        let needs_special = opts.line_freq_hz.is_some()
+            || opts.clear_selfcal_memory
+            || opts.chse_adc
+            || opts.chse_dac
+            || opts.chse_freq;
+        if needs_special {
+            self.enable_calibration(Datron1281CalScope::Special, pass)?;
+            let phase1 = (|| -> Result<(), Datron1281Error> {
+                if let Some(hz) = opts.line_freq_hz {
+                    self.set_line_frequency(hz)?;
+                }
+                if opts.clear_selfcal_memory {
+                    self.clear_selfcal_memory()?;
+                }
+                if opts.chse_adc {
+                    last_step = Some(self.run_special_chse(Datron1281SpecialTarget::Adc)?);
+                }
+                if opts.chse_dac {
+                    last_step = Some(self.run_special_chse(Datron1281SpecialTarget::Dac)?);
+                }
+                if opts.chse_freq {
+                    last_step = Some(self.run_special_chse(Datron1281SpecialTarget::Freq)?);
+                }
+                Ok(())
+            })();
+            let exit1 = self.exit_calibration(None);
+            phase1?;
+            exit1?;
+        }
+
+        // Phase 2: Optional ENBCAL EXTNL -> SRCE_CAL? -> EXITCAL
+        if opts.run_source_cal {
+            self.enable_calibration(Datron1281CalScope::External, pass)?;
+            let phase2 = self.run_source_cal();
+            let exit2 = self.exit_calibration(None);
+            last_step = Some(phase2?);
+            exit2?;
+        }
+
+        // Phase 3: Optional ENBCAL SELF -> *CAL? -> EXITCAL ["<date>"]
+        if opts.run_selfcal {
+            self.enable_calibration(Datron1281CalScope::SelfCal, pass)?;
+            let phase3 = self.run_selfcal();
+            let exit3 = self.exit_calibration(if phase3.is_ok() { stamp_opt } else { None });
+            last_step = Some(phase3?);
+            exit3?;
+        }
+
+        if opts.enable_selfcorr_after {
+            self.set_selfcorr(true)?;
+        }
+
+        Ok(last_step.unwrap_or_else(|| Datron1281CalStepResult {
+            passed: true,
+            code: 0,
+            raw_reply: "0".to_string(),
+            errors: Vec::new(),
+            timestamp: Utc::now(),
+        }))
+    }
+
+    /// Executes the Datron 1281 **Special Internal** calibration procedure with default `CHSE? ADC`
+    /// and `*CAL?`.
     pub fn run_special_internal_cal(
         &mut self,
         passnumber: &str,
@@ -371,25 +546,55 @@ impl Datron1281Driver {
         enable_selfcorr_after: bool,
         date_stamp: Option<&str>,
     ) -> Result<Datron1281CalStepResult, Datron1281Error> {
-        self.enable_calibration(Datron1281CalScope::Special, passnumber)?;
-        let res = (|| -> Result<Datron1281CalStepResult, Datron1281Error> {
-            if clear_selfcal_memory {
-                self.clear_selfcal_memory()?;
-            }
-            if run_source_cal {
-                let _ = self.run_source_cal()?;
-            }
-            let sc = self.run_selfcal()?;
-            if enable_selfcorr_after {
-                self.set_selfcorr(true)?;
-            }
-            Ok(sc)
-        })();
-        let exit_res = self.exit_calibration(if res.is_ok() { date_stamp } else { None });
-        match (res, exit_res) {
-            (Ok(step), Ok(())) => Ok(step),
-            (Err(e), _) => Err(e),
-            (Ok(_), Err(e)) => Err(e),
-        }
+        self.run_special_internal_cal_with_options(&Datron1281SpecialInternalOptions {
+            passnumber: passnumber.to_string(),
+            clear_selfcal_memory,
+            chse_adc: true,
+            chse_dac: false,
+            chse_freq: false,
+            line_freq_hz: None,
+            run_source_cal,
+            run_selfcal: true,
+            enable_selfcorr_after,
+            date_stamp: date_stamp.map(str::to_string),
+        })
+    }
+}
+
+#[cfg(test)]
+mod special_cal_tests {
+    use super::*;
+    use pandora_transport::{EndpointConfig, TransportHub, WriteGateMode};
+
+    #[test]
+    fn datron1281_special_internal_cal_transitions_scopes_cleanly() {
+        let hub = TransportHub::new();
+        let sess = hub
+            .open_session(
+                "Datron 1281",
+                EndpointConfig::Simulated {
+                    profile: "datron1281".to_string(),
+                    pad: 16,
+                },
+                WriteGateMode::MeterDatron1281CalUnlocked,
+            )
+            .expect("open sim 1281");
+        let mut drv = Datron1281Driver::new(sess);
+        let res = drv
+            .run_special_internal_cal_with_options(&Datron1281SpecialInternalOptions {
+                passnumber: "1281".to_string(),
+                clear_selfcal_memory: true,
+                chse_adc: true,
+                chse_dac: true,
+                chse_freq: true,
+                line_freq_hz: Some(60),
+                run_source_cal: true,
+                run_selfcal: true,
+                enable_selfcorr_after: true,
+                date_stamp: Some("010227".to_string()),
+            })
+            .expect("special internal cal");
+        assert!(res.passed);
+        assert_eq!(drv.query_line_frequency().expect("LINEF?"), 60);
     }
 }

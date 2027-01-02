@@ -4,6 +4,18 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.61] - 2027-01-02
+
+### Added
+- **OEM-Verified Datron 1271/1281 Special Internal Calibration (`pandora-transport`, `pandora-instruments-dmms`, `pandora-core`, `pandora-gui`)**:
+  - Extended `WriteGateMode::MeterDatron1281CalUnlocked` and `SimDatron1271State` / `SimDatron1281State` to validate and simulate `CHSE? ADC`, `CHSE? DAC`, `CHSE? FREQ`, `LINEF 50`, `LINEF 60`, and `LINEF?` strictly under `ENBCAL SPECIAL`.
+  - Added `Datron1271SpecialTarget` / `Datron1281SpecialTarget`, `Datron1271SpecialInternalOptions` / `Datron1281SpecialInternalOptions`, `run_special_chse()`, `query_line_frequency()`, `set_line_frequency()`, and `run_special_internal_cal_with_options()` with strict OEM calibration scope transitions (`ENBCAL SPECIAL` -> `LINEF` / `CLRMEM SELF` / `CHSE?` -> `EXITCAL`; `ENBCAL EXTNL` -> `SRCE_CAL?` -> `EXITCAL`; `ENBCAL SELF` -> `*CAL?` -> `EXITCAL ["<date>"]`; `SELFCORR ON`).
+  - Wired `CHSE? ADC`, `CHSE? DAC`, `CHSE? FREQ`, and `LINEF` (`Unchanged` / `50 Hz` / `60 Hz`) controls into the **Adjustments** UI (`sequencer.rs`), `ArtifactDatron1281Config`, `simulate_adjustment_plan()`, and engine execution paths.
+- **OEM-Verified Wavetek / Datron 4950 Certified Calibration, 2-Wire Lead Characterization & History Storage (`pandora-transport`, `pandora-instruments-dmms`, `pandora-core`, `pandora-gui`)**:
+  - Added dedicated `WriteGateMode::MeterDatron4950CalUnlocked` permitting only OEM Certified Calibration commands (`ENBCAL CERTIFIED`, `CERT_AMB DEG20C|DEG23C`, `DATE`, `LEAD_NO`, `SHUNT_NO`, `CHSE? LEAD`, `CAL_FREQ?` within `270..=330 Hz`, `NOMINAL`, `NOM_FREQ`, `CAL?`, `EXIT` / `EXIT DATE`, `CORRECTN CERTIFIED|BASE`) while strictly blocking factory Baseline calibration (`ENBCAL BASE`, `CHSE? ACLIN`, `CHSE? TMPR`, `CLR?`) and unsupported commands.
+  - Updated `Datron4950Driver` (`datron4950/service.rs`, `operations.rs`), `SimDatron4950State`, `ArtifactDatron4950Config`, `simulate_adjustment_plan()`, and `run_datron4950_characterization_adjustment()` to use the verified Wavetek 4950 Section 5 command set (replacing legacy 1281-derived `*CAL?`, `SELFCORR`, and `EXITCAL` calls with `ENBCAL CERTIFIED`, `CERT_AMB`, `DATE`/`DATE?`, `TEMP?`, `LEAD_NO` + `CHSE? LEAD`, `CAL_FREQ?`, OEM `PCENT_100`/`PCENT_0`/`FREQ_1K` range setup + `CAL?`, `EXIT DATE`, and `CORRECTN CERTIFIED|BASE`).
+  - Enriched `Datron4950HistoryArchive` with `cert_ambient_c`, `cert_date_before`, `cert_date_after`, `base_date`, `internal_temp_c`, `temp_delta_cert_c`, `temp_delta_base_c`, `lead_serial`, `lead_characterized`, `freq_calibrated_hz`, and `export_csv()`, and wired `CORRECTN CERTIFIED` / `CORRECTN BASE` quick buttons plus **Export History CSV** into the **Adjustments** UI.
+
 ## [0.8.60] - 2027-01-02
 
 ### Added

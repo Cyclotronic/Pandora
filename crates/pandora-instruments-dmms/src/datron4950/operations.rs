@@ -269,12 +269,12 @@ impl Datron4950Driver {
         Ok(out)
     }
 
-    /// Synchronizes identity, hardware options, active input terminal, and SelfCorr status.
+    /// Synchronizes identity, hardware options, active input terminal, and Certified Ambient status.
     pub fn sync_live_state(&mut self) -> Result<super::Datron4950LiveState, Datron4950Error> {
         self.identify()?;
         let _ = self.query_options();
         let _ = self.query_input_terminal();
-        let _ = self.query_selfcorr();
+        let _ = self.query_cert_ambient();
         self.live_state.state_certainty = crate::HardwareStateCertainty::Verified;
         self.live_state.updated_at = Utc::now();
         Ok(self.live_state.clone())

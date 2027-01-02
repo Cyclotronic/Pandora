@@ -702,9 +702,12 @@ pub enum WriteGateMode {
     /// Unlocked exclusively for HP/Agilent/Keysight 3458A external artifact adjustment
     /// (`CAL 0[,<code>]`, `CAL <10V>[,<code>]`, `CAL <10k>[,<code>]`, `CALSTR`).
     Meter3458AArtifactCalUnlocked,
-    /// Unlocked exclusively for Datron / Wavetek 1281 Service Manual Selfcal & External
-    /// Standard calibration (`ENBCAL SELF/EXT/OFF`, `*CAL?`, `ZERO?`, `CAL <value>`).
+    /// Unlocked exclusively for Datron / Wavetek 1271/1281 Service Manual Selfcal, Special
+    /// Internal (`ENBCAL SPECIAL`, `CHSE? ADC/DAC/FREQ`, `LINEF`), and External calibration.
     MeterDatron1281CalUnlocked,
+    /// Unlocked exclusively for Wavetek / Datron 4950 Certified Calibration (`ENBCAL CERTIFIED`,
+    /// `CERT_AMB`, `CHSE? LEAD`, `CAL_FREQ?`, `CAL?`, `EXIT DATE`). Baseline (`ENBCAL BASE`) is blocked.
+    MeterDatron4950CalUnlocked,
     /// Unlocked exclusively for password-authorized HP 3458A `U132` CalRAM restore
     /// (`MREAD`, `MWRITE`, `JSR`) via the staged Settings-RAM + Level-7 NMI procedure.
     Meter3458ACalRamWriteUnlocked,
@@ -728,6 +731,7 @@ impl std::fmt::Display for WriteGateMode {
             Self::CalibrationUnlocked => write!(f, "Calibration/Adjustment"),
             Self::Meter3458AArtifactCalUnlocked => write!(f, "3458A Artifact Calibration"),
             Self::MeterDatron1281CalUnlocked => write!(f, "1281 Calibration"),
+            Self::MeterDatron4950CalUnlocked => write!(f, "4950 Certified Calibration"),
             Self::Meter3458ACalRamWriteUnlocked => write!(f, "3458A CalRAM Write"),
             Self::InteractiveConsole => write!(f, "Interactive Console"),
             Self::BridgeMeasurement => write!(f, "Bridge Measurement"),

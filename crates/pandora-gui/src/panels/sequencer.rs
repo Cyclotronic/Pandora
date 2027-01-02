@@ -8793,8 +8793,52 @@ impl SequencerPanel {
                                     ui.add_space(6.0);
                                     ui.checkbox(
                                         &mut d1281.run_special_internal,
-                                        "Include Special Internal Calibration (ENBCAL SPECIAL -> optional CLRMEM/SRCE_CAL? -> *CAL?)",
+                                        "Include Special Internal Calibration (ENBCAL SPECIAL -> CHSE? ADC/DAC/FREQ -> EXITCAL)",
                                     );
+                                    ui.indent("adj_1281_special_opts", |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.checkbox(
+                                                &mut d1281.special_chse_adc,
+                                                "CHSE? ADC (A-D resolution alignment)",
+                                            );
+                                            ui.checkbox(
+                                                &mut d1281.special_chse_dac,
+                                                "CHSE? DAC (analog output loop)",
+                                            );
+                                            ui.checkbox(
+                                                &mut d1281.special_chse_freq,
+                                                "CHSE? FREQ (freq counter)",
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label("LINEF Synchronization:");
+                                            let lf_lbl = match d1281.special_line_freq_hz {
+                                                Some(50) => "50 Hz",
+                                                Some(60) => "60 Hz",
+                                                _ => "Unchanged",
+                                            };
+                                            egui::ComboBox::from_id_salt("adj_1281_linef_combo")
+                                                .selected_text(lf_lbl)
+                                                .width(120.0)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut d1281.special_line_freq_hz,
+                                                        None,
+                                                        "Unchanged",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut d1281.special_line_freq_hz,
+                                                        Some(50),
+                                                        "50 Hz",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut d1281.special_line_freq_hz,
+                                                        Some(60),
+                                                        "60 Hz",
+                                                    );
+                                                });
+                                        });
+                                    });
                                     ui.checkbox(
                                         &mut d1281.clear_selfcal_memory,
                                         "Clear Selfcal Memory (CLRMEM SELF — explicit opt-in before SRCE_CAL?)",
@@ -8942,18 +8986,39 @@ impl SequencerPanel {
                                 pandora_core::PrimaryReferenceDmm::Datron4950 => {
                                     ui.label(
                                         RichText::new(
-                                            "Wavetek / Datron 4950 Characterization Adjustment & History",
+                                            "Wavetek / Datron 4950 Certified Calibration, Lead Characterization & History",
                                         )
                                         .size(16.0)
                                         .strong(),
                                     );
                                     ui.label(
                                         RichText::new(
-                                            "Multifunction Transfer Standard characterization workflow (ENBCAL / *CAL? / per-range CAL? / EXITCAL) with persistent History Data Storage.",
+                                            "OEM Certified Calibration workflow (ENBCAL CERTIFIED / CERT_AMB / CHSE? LEAD / CAL_FREQ? / per-range CAL? / EXIT DATE / CORRECTN) with persistent History Data Storage. Factory BASE store remains locked.",
                                         )
                                         .size(12.2)
                                         .color(pal.text_muted),
                                     );
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.button("CORRECTN CERTIFIED").clicked() {
+                                            app.sync_config_from_forms();
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::SetDatron4950CorrectionMode {
+                                                    config: Box::new(app.config.clone()),
+                                                    certified: true,
+                                                },
+                                            );
+                                        }
+                                        if ui.button("CORRECTN BASE (Loop Integrity)").clicked() {
+                                            app.sync_config_from_forms();
+                                            let _ = app.channels.cmd_tx.send(
+                                                EngineCommand::SetDatron4950CorrectionMode {
+                                                    config: Box::new(app.config.clone()),
+                                                    certified: false,
+                                                },
+                                            );
+                                        }
+                                    });
                                     ui.add_space(6.0);
 
                                     let c4950 = &mut app.config.artifact_datron4950;
@@ -8961,21 +9026,19 @@ impl SequencerPanel {
                                         .num_columns(2)
                                         .spacing([10.0, 6.0])
                                         .show(ui, |ui| {
-                                            ui.label("ENBCAL Passnumber:");
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut c4950.passnumber)
-                                                    .hint_text("Optional (0..999999)")
-                                                    .desired_width(180.0),
-                                            );
-                                            ui.end_row();
-                                            ui.label("EXITCAL Date Stamp (8 char):");
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut c4950.cal_due_date_stamp,
-                                                )
-                                                .hint_text("e.g. 122927")
-                                                .desired_width(140.0),
-                                            );
+                                            ui.label("Certified Ambient (CERT_AMB):");
+                                            ui.horizontal(|ui| {
+                                                ui.selectable_value(
+                                                    &mut c4950.cert_ambient_23c,
+                                                    true,
+                                                    "23 °C (DEG23C)",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut c4950.cert_ambient_23c,
+                                                    false,
+                                                    "20 °C (DEG20C)",
+                                                );
+                                            });
                                             ui.end_row();
                                             ui.label("Characterization Note:");
                                             ui.add(
@@ -8984,7 +9047,7 @@ impl SequencerPanel {
                                                     .desired_width(220.0),
                                             );
                                             ui.end_row();
-                                            ui.label("Ambient Temp / RH:");
+                                            ui.label("Recorded Lab Temp / RH:");
                                             ui.horizontal(|ui| {
                                                 ui.add(
                                                     egui::DragValue::new(&mut c4950.ambient_temp_c)
@@ -9006,12 +9069,38 @@ impl SequencerPanel {
 
                                     ui.add_space(6.0);
                                     ui.checkbox(
-                                        &mut c4950.run_selfcal_before,
-                                        "Run Pre-Characterization Selfcal (*CAL?)",
+                                        &mut c4950.sync_clock_date,
+                                        "Sync Internal Clock/Calendar on Entry (DATE \"yyyy-mmm-dd hr:nn\")",
                                     );
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut c4950.characterize_2w_lead,
+                                            "Characterize 2-Wire Ohms Lead (CHSE? LEAD)",
+                                        );
+                                        ui.add_enabled(
+                                            c4950.characterize_2w_lead,
+                                            egui::TextEdit::singleline(&mut c4950.lead_serial)
+                                                .hint_text("LEAD_NO serial")
+                                                .desired_width(130.0),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.checkbox(
+                                            &mut c4950.run_freq_cal,
+                                            "Frequency Calibration (CAL_FREQ?, 300 Hz ±10%)",
+                                        );
+                                        ui.add_enabled(
+                                            c4950.run_freq_cal,
+                                            egui::DragValue::new(&mut c4950.freq_cal_hz)
+                                                .speed(0.1)
+                                                .range(270.0..=330.0)
+                                                .fixed_decimals(3)
+                                                .suffix(" Hz"),
+                                        );
+                                    });
                                     ui.checkbox(
                                         &mut c4950.run_zero_front,
-                                        "Front 4-Wire Low-Thermal Short Zero Characterization",
+                                        "Front 4-Wire Low-Thermal Short Zero (DCV 0.1,PCENT_0 -> CAL?)",
                                     );
 
                                     egui::CollapsingHeader::new(format!(
@@ -9055,12 +9144,12 @@ impl SequencerPanel {
 
                                     ui.add_space(6.0);
                                     ui.checkbox(
-                                        &mut c4950.run_selfcal_after,
-                                        "Run Post-Characterization Selfcal (*CAL?)",
+                                        &mut c4950.annotate_exit_date,
+                                        "Stamp Certified Date & Internal Temp on Exit (EXIT DATE)",
                                     );
                                     ui.checkbox(
-                                        &mut c4950.enable_selfcorr_after,
-                                        "Enable Selfcal Corrections (SELFCORR ON) & EXITCAL",
+                                        &mut c4950.apply_certified_corrections_after,
+                                        "Apply Certified Corrections on Exit (CORRECTN CERTIFIED)",
                                     );
                                     ui.checkbox(
                                         &mut c4950.store_history_record,
@@ -9070,11 +9159,11 @@ impl SequencerPanel {
                                     let hist_path = pandora_instruments::datron4950::Datron4950HistoryArchive::default_path(
                                         &app.config.output_dir,
                                     );
-                                    let hist_entries = pandora_instruments::datron4950::Datron4950HistoryArchive::load(
+                                    let hist_archive = pandora_instruments::datron4950::Datron4950HistoryArchive::load(
                                         &hist_path,
                                     )
-                                    .map(|a| a.entries)
                                     .unwrap_or_default();
+                                    let hist_entries = &hist_archive.entries;
                                     egui::CollapsingHeader::new(format!(
                                         "Stored 4950 Characterization History ({} records)",
                                         hist_entries.len()
@@ -9089,13 +9178,65 @@ impl SequencerPanel {
                                                     .color(pal.text_muted),
                                             );
                                         } else {
+                                            if ui.button("Export History CSV").clicked() {
+                                                let csv_path = app
+                                                    .config
+                                                    .output_dir
+                                                    .join("datron4950_history")
+                                                    .join("datron4950_history.csv");
+                                                match hist_archive.export_csv(&csv_path) {
+                                                    Ok(rows) => {
+                                                        app.header_toast = Some(crate::app::HeaderToast {
+                                                            message: format!(
+                                                                "Exported {rows} 4950 history row(s) -> {}",
+                                                                csv_path.display()
+                                                            ),
+                                                            level: pandora_core::LogLevel::Success,
+                                                            created_at: std::time::Instant::now(),
+                                                            dismissed: false,
+                                                        });
+                                                    }
+                                                    Err(e) => {
+                                                        app.header_toast = Some(crate::app::HeaderToast {
+                                                            message: format!(
+                                                                "4950 history CSV export failed: {e}"
+                                                            ),
+                                                            level: pandora_core::LogLevel::Error,
+                                                            created_at: std::time::Instant::now(),
+                                                            dismissed: false,
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                            ui.add_space(4.0);
                                             for entry in hist_entries.iter().rev().take(8) {
+                                                let amb_str = entry
+                                                    .cert_ambient_c
+                                                    .map(|a| format!(" • CERT_AMB {a} °C"))
+                                                    .unwrap_or_default();
+                                                let temp_str = entry
+                                                    .internal_temp_c
+                                                    .map(|t| format!(" • T={t:.1} °C"))
+                                                    .unwrap_or_default();
+                                                let lead_str = if entry.lead_characterized {
+                                                    " • 2W-Lead"
+                                                } else {
+                                                    ""
+                                                };
+                                                let freq_str = entry
+                                                    .freq_calibrated_hz
+                                                    .map(|f| format!(" • Freq {f:.1} Hz"))
+                                                    .unwrap_or_default();
                                                 ui.label(
                                                     RichText::new(format!(
-                                                        "{} • SN {} • {} pts • {}",
+                                                        "{} • SN {} • {} pts{}{}{}{} • {}",
                                                         entry.timestamp_utc.format("%Y-%m-%d %H:%M UTC"),
                                                         entry.serial_number,
                                                         entry.points.len(),
+                                                        amb_str,
+                                                        temp_str,
+                                                        lead_str,
+                                                        freq_str,
                                                         if entry.operator_note.is_empty() {
                                                             "(no note)"
                                                         } else {

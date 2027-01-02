@@ -1769,9 +1769,21 @@ pub struct ArtifactDatron1281Config {
     pub cal_aci_include_hf: bool,
 
     // --- Post-External Internal Characterization & Selfcal Chain ---
-    /// Run Datron 1271/1281 **Special Internal** calibration (`ENBCAL SPECIAL` -> optional `CLRMEM SELF` -> `SRCE_CAL?` -> `*CAL?` -> `SELFCORR ON` -> `EXITCAL`).
+    /// Run Datron 1271/1281 **Special Internal** calibration (`ENBCAL SPECIAL` -> `CHSE? ADC/DAC/FREQ` / `LINEF` / `CLRMEM SELF` -> `EXITCAL` -> optional `SRCE_CAL?` / `*CAL?`).
     #[serde(default)]
     pub run_special_internal: bool,
+    /// Trigger A-D converter multi-resolution special calibration (`CHSE? ADC`) during Special Internal Cal.
+    #[serde(default = "default_true")]
+    pub special_chse_adc: bool,
+    /// Trigger analog-output DAC special calibration (`CHSE? DAC`; requires analog output looped to input).
+    #[serde(default)]
+    pub special_chse_dac: bool,
+    /// Trigger frequency counter special calibration (`CHSE? FREQ`; requires AC option & external ref).
+    #[serde(default)]
+    pub special_chse_freq: bool,
+    /// Optional mains line-frequency synchronization (`Some(50)` or `Some(60)`) under `ENBCAL SPECIAL`.
+    #[serde(default)]
+    pub special_line_freq_hz: Option<u8>,
     /// Explicit opt-in: clear Selfcal memory (`ENBCAL SPECIAL` -> `CLRMEM SELF`) before `SRCE_CAL?`. Unchecked by default.
     #[serde(default)]
     pub clear_selfcal_memory: bool,
@@ -1895,6 +1907,10 @@ impl Default for ArtifactDatron1281Config {
             exact_aci_1a: 1.000_000_00,
             cal_aci_include_hf: true,
             run_special_internal: false,
+            special_chse_adc: true,
+            special_chse_dac: false,
+            special_chse_freq: false,
+            special_line_freq_hz: None,
             clear_selfcal_memory: false,
             run_source_cal: false,
             run_selfcal_after: true,
@@ -3569,14 +3585,14 @@ pub fn default_manual_range_points_for(
     }
 }
 
-/// Parameters for Wavetek / Datron 4950 Multifunction Transfer Standard Characterization Adjustment
-/// and persistent History Data Storage.
+/// Parameters for Wavetek / Datron 4950 Multifunction Transfer Standard Certified Calibration,
+/// 2-Wire Lead Characterization, Frequency Calibration, and persistent History Data Storage.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArtifactDatron4950Config {
-    /// Optional ENBCAL passnumber (`0..999999`).
+    /// Legacy field retained for `.local.json` backward compatibility (unused by `ENBCAL CERTIFIED`).
     pub passnumber: String,
-    /// Optional 8-character calibration date stamp (`EXITCAL "<date>"`).
+    /// Legacy date stamp field retained for `.local.json` backward compatibility.
     pub cal_due_date_stamp: String,
     /// Operator characterization audit note stored in the history archive.
     pub operator_note: String,
@@ -3584,18 +3600,28 @@ pub struct ArtifactDatron4950Config {
     pub ambient_temp_c: f64,
     /// Optional ambient relative humidity (% RH) recorded in the history entry.
     pub ambient_rh_pct: f64,
-    /// Run internal Selfcal (`*CAL?`) before characterization points.
-    pub run_selfcal_before: bool,
-    /// Run Front-terminal 4-wire short zero characterization.
+    /// Record Certified Calibration nominal ambient temperature as 23 °C (`CERT_AMB DEG23C`) vs 20 °C (`CERT_AMB DEG20C`).
+    pub cert_ambient_23c: bool,
+    /// Synchronize the 4950 internal clock/calendar (`DATE "yyyy-mmm-dd hr:nn"`) upon entering Certified Calibration.
+    pub sync_clock_date: bool,
+    /// Annotate Certified Calibration date and internal sensor temperature on exit (`EXIT DATE` vs `EXIT`).
+    pub annotate_exit_date: bool,
+    /// Characterize nominated 2-wire Ohms input lead (`LEAD_NO` + `CHSE? LEAD`) while in Certified Calibration.
+    pub characterize_2w_lead: bool,
+    /// Serial number of the 2-wire Ohms input lead to register (`LEAD_NO "<sn>"`).
+    pub lead_serial: String,
+    /// Run 300 Hz (±10%) frequency calibration (`CAL_FREQ?`) while in Certified Calibration.
+    pub run_freq_cal: bool,
+    /// Target frequency in Hz (`270.0..=330.0`, nominal `300.0`) for `CAL_FREQ?`.
+    pub freq_cal_hz: f64,
+    /// Run Front-terminal 4-wire short zero (`DCV 0.1,PCENT_0,LCL_GUARD` -> `CAL?`).
     pub run_zero_front: bool,
     /// Run Rear-terminal 4-wire short zero characterization.
     pub run_zero_rear: bool,
-    /// Per-range characterization points (DCV, ACV LF/HF, OHM 4W, DCI, ACI).
+    /// Per-range Certified Calibration points (DCV, ACV, OHM 4W, DCI, ACI) using OEM 4950 syntax.
     pub char_points: Vec<DmmManualRangePoint>,
-    /// Run internal Selfcal (`*CAL?`) after characterization points.
-    pub run_selfcal_after: bool,
-    /// Enable Selfcal corrections (`SELFCORR ON`) on exit.
-    pub enable_selfcorr_after: bool,
+    /// Apply Certified corrections (`CORRECTN CERTIFIED`) after exiting calibration mode.
+    pub apply_certified_corrections_after: bool,
     /// Persist timestamped characterization & drift snapshot in `<output_dir>/datron4950_history/history.json`.
     pub store_history_record: bool,
 }
@@ -3620,7 +3646,13 @@ impl Default for ArtifactDatron4950Config {
             operator_note: String::new(),
             ambient_temp_c: 23.0,
             ambient_rh_pct: 45.0,
-            run_selfcal_before: true,
+            cert_ambient_23c: true,
+            sync_clock_date: true,
+            annotate_exit_date: true,
+            characterize_2w_lead: false,
+            lead_serial: "LEAD-001".to_string(),
+            run_freq_cal: false,
+            freq_cal_hz: 300.0,
             run_zero_front: true,
             run_zero_rear: false,
             char_points: vec![
@@ -3632,7 +3664,7 @@ impl Default for ArtifactDatron4950Config {
                     0.1,
                     0.0,
                     false,
-                    "DCV 0.1,RESL7,FAST_OFF,FILT_ON",
+                    "DCV 0.1,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3642,7 +3674,7 @@ impl Default for ArtifactDatron4950Config {
                     1.0,
                     0.0,
                     false,
-                    "DCV 1,RESL7,FAST_OFF,FILT_ON",
+                    "DCV 1,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     true,
@@ -3652,7 +3684,7 @@ impl Default for ArtifactDatron4950Config {
                     10.0,
                     0.0,
                     false,
-                    "DCV 10,RESL7,FAST_OFF,FILT_ON",
+                    "DCV 10,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3662,7 +3694,7 @@ impl Default for ArtifactDatron4950Config {
                     100.0,
                     0.0,
                     false,
-                    "DCV 100,RESL7,FAST_OFF,FILT_ON",
+                    "DCV 100,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3672,7 +3704,7 @@ impl Default for ArtifactDatron4950Config {
                     1000.0,
                     0.0,
                     true,
-                    "DCV 1000,RESL7,FAST_OFF,FILT_ON",
+                    "DCV 1000,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3682,7 +3714,7 @@ impl Default for ArtifactDatron4950Config {
                     0.1,
                     1000.0,
                     false,
-                    "ACV 0.1,RESL6,ACCP,FILT100",
+                    "ACV 0.1,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3692,7 +3724,7 @@ impl Default for ArtifactDatron4950Config {
                     1.0,
                     1000.0,
                     false,
-                    "ACV 1,RESL6,ACCP,FILT100",
+                    "ACV 1,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3702,7 +3734,7 @@ impl Default for ArtifactDatron4950Config {
                     10.0,
                     1000.0,
                     false,
-                    "ACV 10,RESL6,ACCP,FILT100",
+                    "ACV 10,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3712,7 +3744,7 @@ impl Default for ArtifactDatron4950Config {
                     100.0,
                     1000.0,
                     false,
-                    "ACV 100,RESL6,ACCP,FILT100",
+                    "ACV 100,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3722,17 +3754,17 @@ impl Default for ArtifactDatron4950Config {
                     1000.0,
                     1000.0,
                     true,
-                    "ACV 1000,RESL6,ACCP,FILT100",
+                    "ACV 1000,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
                     "OHM",
-                    "10 Ω (TruΩ)",
+                    "10 Ω (4W)",
                     10.0,
                     10.0,
                     0.0,
                     false,
-                    "TRUE_OHMS 10,RESL7,FAST_OFF,FILT_ON",
+                    "OHMS 10,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3742,7 +3774,7 @@ impl Default for ArtifactDatron4950Config {
                     100.0,
                     0.0,
                     false,
-                    "OHMS 100,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 100,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3752,7 +3784,7 @@ impl Default for ArtifactDatron4950Config {
                     1e3,
                     0.0,
                     false,
-                    "OHMS 1000,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 1000,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     true,
@@ -3762,7 +3794,7 @@ impl Default for ArtifactDatron4950Config {
                     10e3,
                     0.0,
                     false,
-                    "OHMS 10000,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 10000,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3772,7 +3804,7 @@ impl Default for ArtifactDatron4950Config {
                     100e3,
                     0.0,
                     false,
-                    "OHMS 100000,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 100000,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3782,7 +3814,7 @@ impl Default for ArtifactDatron4950Config {
                     1e6,
                     0.0,
                     false,
-                    "OHMS 1E6,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 1E6,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3792,7 +3824,7 @@ impl Default for ArtifactDatron4950Config {
                     10e6,
                     0.0,
                     false,
-                    "OHMS 1E7,RESL7,FAST_OFF,FILT_ON,FWR",
+                    "OHMS 1E7,PCENT_100,FWR,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3802,7 +3834,7 @@ impl Default for ArtifactDatron4950Config {
                     10e-3,
                     0.0,
                     false,
-                    "DCI 0.01,RESL6,FAST_OFF,FILT_ON",
+                    "DCI 0.01,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3812,7 +3844,7 @@ impl Default for ArtifactDatron4950Config {
                     1.0,
                     0.0,
                     false,
-                    "DCI 1,RESL6,FAST_OFF,FILT_ON",
+                    "DCI 1,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3822,7 +3854,7 @@ impl Default for ArtifactDatron4950Config {
                     10e-3,
                     1000.0,
                     false,
-                    "ACI 0.01,RESL5,ACCP,FILT100",
+                    "ACI 0.01,FREQ_1K,PCENT_100,LCL_GUARD",
                 ),
                 pt(
                     false,
@@ -3832,11 +3864,10 @@ impl Default for ArtifactDatron4950Config {
                     1.0,
                     1000.0,
                     false,
-                    "ACI 1,RESL5,ACCP,FILT100",
+                    "ACI 1,FREQ_1K,PCENT_100,LCL_GUARD",
                 ),
             ],
-            run_selfcal_after: true,
-            enable_selfcorr_after: true,
+            apply_certified_corrections_after: true,
             store_history_record: true,
         }
     }
@@ -8350,6 +8381,11 @@ pub enum EngineCommand {
         config: Box<RunConfiguration>,
         enable: bool,
     },
+    /// Toggle Wavetek / Datron 4950 `CORRECTN CERTIFIED` / `CORRECTN BASE` standalone.
+    SetDatron4950CorrectionMode {
+        config: Box<RunConfiguration>,
+        certified: bool,
+    },
     /// Query MIL 6010B DCC Resistance Bridge status (`Q`).
     QueryMil6010bStatus {
         endpoint: EndpointConfig,
@@ -10173,39 +10209,97 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
     if config.operation_mode == OperationMode::ArtifactAdjustment3458A {
         if config.primary_dmm == PrimaryReferenceDmm::Datron4950 {
             let c = &config.artifact_datron4950;
+            let amb_cmd = if c.cert_ambient_23c {
+                "CERT_AMB DEG23C"
+            } else {
+                "CERT_AMB DEG20C"
+            };
+            let mut unlock_cmds = vec![
+                "*IDN?".to_string(),
+                "DATE? CERTIFIED".to_string(),
+                "DATE? BASE".to_string(),
+                "TEMP?".to_string(),
+                "ENBCAL CERTIFIED".to_string(),
+                amb_cmd.to_string(),
+            ];
+            if c.sync_clock_date {
+                unlock_cmds.push("DATE \"<yyyy-mmm-dd hr:nn>\"".to_string());
+            }
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "Datron 4950 Pre-Check".to_string(),
-                title: "Identify Datron 4950 MTS, Backup & Unlock NVM".to_string(),
-                standard: "Pre-characterization backup + ENBCAL".to_string(),
-                wiring: "Confirm rear-panel CAL ENABLE = ENABLE.".to_string(),
+                title: "Identify Datron 4950 MTS, Read Dates/Temp & Enter Certified Cal".to_string(),
+                standard: "Rear CALIBRATION Switch = ENABLE".to_string(),
+                wiring: "Confirm rear-panel CALIBRATION switch = ENABLE (ENBCAL CERTIFIED clears Input Zero stores automatically).".to_string(),
                 soak_secs: 2.0,
                 timeout_secs: io_to.max(30),
                 calibrator_commands: Vec::new(),
-                meter_commands: vec!["*IDN?".to_string(), "ENBCAL EXTNL[,<PASS>]".to_string()],
-                nvm_write_effect: "READ-ONLY backup, then unlocks Datron 4950 characterization NVM"
+                meter_commands: unlock_cmds,
+                nvm_write_effect: "Unlocks Datron 4950 Certified Calibration store (factory BASE store remains locked)"
                     .to_string(),
             });
             next_no += 1;
-            if c.run_selfcal_before {
+            if c.characterize_2w_lead {
                 steps.push(SimulatedAdjustmentStep {
                     step_number: next_no,
-                    group: "Internal Selfcal".to_string(),
-                    title: "Datron 4950 Pre-Characterization Selfcal (*CAL?)".to_string(),
-                    standard: "Internal Reference".to_string(),
-                    wiring: "Disconnect external leads.".to_string(),
+                    group: "4950 2W Lead Characterization".to_string(),
+                    title: format!("Characterize 2-Wire Ohms Input Lead ({})", c.lead_serial),
+                    standard: "Shorted 2-Wire Input Lead".to_string(),
+                    wiring: "Plug in nominated 2-wire Ohms lead and short HI/LO at the test end."
+                        .to_string(),
                     soak_secs: 10.0,
-                    timeout_secs: 900,
+                    timeout_secs: 180,
                     calibrator_commands: Vec::new(),
-                    meter_commands: vec!["ENBCAL SELF".to_string(), "*CAL?".to_string()],
-                    nvm_write_effect: "WRITES Datron 4950 internal Selfcal constants".to_string(),
+                    meter_commands: vec![
+                        format!("LEAD_NO \"{}\"", c.lead_serial.trim()),
+                        "OHMS 10,PCENT_0,TWR,LCL_GUARD".to_string(),
+                        "CHSE? LEAD".to_string(),
+                    ],
+                    nvm_write_effect:
+                        "WRITES Datron 4950 2-wire lead serial & resistance correction to NVM"
+                            .to_string(),
+                });
+                next_no += 1;
+            }
+            if c.run_freq_cal {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "4950 Frequency Calibration".to_string(),
+                    title: format!("Frequency Calibration ({:.3} Hz)", c.freq_cal_hz),
+                    standard: format!("Certified AC Reference ({:.3} Hz, 1–10 V)", c.freq_cal_hz),
+                    wiring: "Apply certified 300 Hz (±10%) 1 V or 10 V AC signal.".to_string(),
+                    soak_secs: 10.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![format!("CAL_FREQ? {:.6}", c.freq_cal_hz)],
+                    nvm_write_effect: "WRITES Datron 4950 Certified frequency correction"
+                        .to_string(),
+                });
+                next_no += 1;
+            }
+            if c.run_zero_front {
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: "4950 Zero Characterization".to_string(),
+                    title: "Front 4-Wire Low-Thermal Short Zero (PCENT_0)".to_string(),
+                    standard: "Low-Thermal 4-Wire Copper Short".to_string(),
+                    wiring: "Connect 4-wire low-thermal short to Front input terminals."
+                        .to_string(),
+                    soak_secs: 15.0,
+                    timeout_secs: 180,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: vec![
+                        "DCV 0.1,PCENT_0,LCL_GUARD".to_string(),
+                        "CAL?".to_string(),
+                    ],
+                    nvm_write_effect: "WRITES Datron 4950 Certified zero offset".to_string(),
                 });
                 next_no += 1;
             }
             for pt in c.char_points.iter().filter(|p| p.enabled) {
                 steps.push(SimulatedAdjustmentStep {
                     step_number: next_no,
-                    group: format!("4950 {} Characterization", pt.function),
+                    group: format!("4950 {} Certified Cal", pt.function),
                     title: format!(
                         "Datron 4950 {} {} ({:.7})",
                         pt.function, pt.range_label, pt.exact_ref
@@ -10220,28 +10314,38 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                     calibrator_commands: Vec::new(),
                     meter_commands: vec![
                         pt.cal_cmd_hint.clone(),
-                        format!("CAL? {:.9E}", pt.exact_ref),
+                        format!("CAL? {:.7E}", pt.exact_ref),
                     ],
                     nvm_write_effect: format!(
-                        "WRITES Datron 4950 {} {} characterization constant & appends history",
+                        "WRITES Datron 4950 Certified {} {} constant & appends history",
                         pt.function, pt.range_label
                     ),
                 });
                 next_no += 1;
             }
+            let exit_cmd = if c.annotate_exit_date {
+                "EXIT DATE".to_string()
+            } else {
+                "EXIT".to_string()
+            };
+            let mut commit_cmds = vec![exit_cmd];
+            if c.apply_certified_corrections_after {
+                commit_cmds.push("CORRECTN CERTIFIED".to_string());
+            }
             steps.push(SimulatedAdjustmentStep {
                 step_number: next_no,
                 group: "Commit & History Archive".to_string(),
-                title: "Commit EXITCAL, Enable SELFCORR & Append History JSON".to_string(),
+                title: "Exit Certified Cal (EXIT DATE), Apply CORRECTN & Store History".to_string(),
                 standard: "History Data Storage (<output_dir>/datron4950_history/history.json)"
                     .to_string(),
-                wiring: "No wiring change required.".to_string(),
+                wiring: "Return rear CALIBRATION switch to DISABLE after completion.".to_string(),
                 soak_secs: 2.0,
                 timeout_secs: 30,
                 calibrator_commands: Vec::new(),
-                meter_commands: vec!["EXITCAL".to_string(), "SELFCORR ON".to_string()],
-                nvm_write_effect: "Commits Datron 4950 characterization NVM & stores history entry"
-                    .to_string(),
+                meter_commands: commit_cmds,
+                nvm_write_effect:
+                    "Commits Datron 4950 Certified NVM, stamps date/temp & appends history JSON"
+                        .to_string(),
             });
             return steps;
         }
@@ -10537,6 +10641,39 @@ pub fn simulate_adjustment_plan(config: &RunConfiguration) -> Vec<SimulatedAdjus
                     .to_string(),
             });
             next_no += 1;
+
+            if d.run_special_internal {
+                let mut sp_cmds = vec![format!("ENBCAL SPECIAL{pass_tok}")];
+                if let Some(hz) = d.special_line_freq_hz {
+                    sp_cmds.push(format!("LINEF {hz}"));
+                }
+                if d.clear_selfcal_memory {
+                    sp_cmds.push("CLRMEM SELF".to_string());
+                }
+                if d.special_chse_adc {
+                    sp_cmds.push("CHSE? ADC".to_string());
+                }
+                if d.special_chse_dac {
+                    sp_cmds.push("CHSE? DAC".to_string());
+                }
+                if d.special_chse_freq {
+                    sp_cmds.push("CHSE? FREQ".to_string());
+                }
+                sp_cmds.push("EXITCAL".to_string());
+                steps.push(SimulatedAdjustmentStep {
+                    step_number: next_no,
+                    group: format!("{dmm_lbl} Special Internal"),
+                    title: format!("{dmm_lbl} Special Internal Calibration (ENBCAL SPECIAL / CHSE?)"),
+                    standard: "Internal A-D / Optional DAC & Frequency".to_string(),
+                    wiring: "Confirm rear CAL ENABLE = ENABLE; disconnect external standards (unless CHSE? DAC/FREQ selected).".to_string(),
+                    soak_secs: 5.0,
+                    timeout_secs: 600,
+                    calibrator_commands: Vec::new(),
+                    meter_commands: sp_cmds,
+                    nvm_write_effect: format!("WRITES {dmm_lbl} Special Internal calibration constants"),
+                });
+                next_no += 1;
+            }
 
             if d.run_selfcal_before {
                 steps.push(SimulatedAdjustmentStep {
@@ -12897,6 +13034,51 @@ mod tests {
         assert_eq!(combined.len(), 10);
         backfill_ohm_dcc_points(&mut combined, false);
         assert_eq!(combined.len(), 10, "backfill must be idempotent");
+    }
+
+    #[test]
+    fn datron_1281_special_internal_and_4950_certified_dry_run_previews_match_oem_syntax() {
+        // 1. Datron 1281 Special Internal Calibration preview
+        let mut cfg_1281 = RunConfiguration {
+            operation_mode: OperationMode::ArtifactAdjustment3458A,
+            primary_dmm: PrimaryReferenceDmm::Datron1281,
+            ..Default::default()
+        };
+        cfg_1281.artifact_datron1281.run_special_internal = true;
+        cfg_1281.artifact_datron1281.special_chse_adc = true;
+        cfg_1281.artifact_datron1281.special_line_freq_hz = Some(50);
+        let plan_1281 = simulate_adjustment_plan(&cfg_1281);
+        let cmds_1281: Vec<String> = plan_1281
+            .iter()
+            .flat_map(|s| s.meter_commands.iter().cloned())
+            .collect();
+        assert!(cmds_1281.iter().any(|c| c.starts_with("ENBCAL SPECIAL")));
+        assert!(cmds_1281.iter().any(|c| c == "LINEF 50"));
+        assert!(cmds_1281.iter().any(|c| c == "CHSE? ADC"));
+
+        // 2. Wavetek / Datron 4950 Certified Calibration preview
+        let mut cfg_4950 = RunConfiguration {
+            operation_mode: OperationMode::ArtifactAdjustment3458A,
+            primary_dmm: PrimaryReferenceDmm::Datron4950,
+            ..Default::default()
+        };
+        cfg_4950.artifact_datron4950.characterize_2w_lead = true;
+        cfg_4950.artifact_datron4950.run_freq_cal = true;
+        let plan_4950 = simulate_adjustment_plan(&cfg_4950);
+        let cmds_4950: Vec<String> = plan_4950
+            .iter()
+            .flat_map(|s| s.meter_commands.iter().cloned())
+            .collect();
+        assert!(cmds_4950.iter().any(|c| c == "ENBCAL CERTIFIED"));
+        assert!(cmds_4950.iter().any(|c| c == "CERT_AMB DEG23C"));
+        assert!(cmds_4950.iter().any(|c| c == "CHSE? LEAD"));
+        assert!(cmds_4950.iter().any(|c| c.starts_with("CAL_FREQ?")));
+        assert!(cmds_4950.iter().any(|c| c == "EXIT DATE"));
+        assert!(cmds_4950.iter().any(|c| c == "CORRECTN CERTIFIED"));
+        // Verify zero 1281-only commands leak into 4950 preview
+        assert!(!cmds_4950.iter().any(|c| c == "*CAL?"));
+        assert!(!cmds_4950.iter().any(|c| c == "EXITCAL"));
+        assert!(!cmds_4950.iter().any(|c| c.contains("SELFCORR")));
     }
 
     #[test]

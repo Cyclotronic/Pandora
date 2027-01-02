@@ -1917,7 +1917,11 @@ impl EngineWorker {
                                 Ok(_) => {
                                     let _ =
                                         d4950.set_input_terminal(config.datron4950_input_terminal);
-                                    let _ = d4950.set_selfcorr(config.datron4950_selfcorr);
+                                    let _ = d4950.set_correction_mode(if config.datron4950_selfcorr {
+                                        pandora_instruments::datron4950::Datron4950CorrectionMode::Certified
+                                    } else {
+                                        pandora_instruments::datron4950::Datron4950CorrectionMode::Base
+                                    });
                                     d4950.set_shunt_4953_enabled(config.datron4950_shunt_4953);
                                     let st = d4950.live_state().clone();
                                     meter_desc = Some(format!(
@@ -4104,6 +4108,9 @@ impl EngineWorker {
             EngineCommand::SetDatron1281Selfcorr { config, enable } => {
                 self.handle_datron1281_set_selfcorr(&config, enable);
             }
+            EngineCommand::SetDatron4950CorrectionMode { config, certified } => {
+                self.handle_datron4950_set_correction_mode(&config, certified);
+            }
             EngineCommand::QueryMil6010bStatus { endpoint } => {
                 self.handle_mil6010b_query_status(endpoint);
             }
@@ -5844,7 +5851,7 @@ impl EngineWorker {
                             .open_session_with_timeout(
                                 &dmm_1271_tgt,
                                 config.meter_endpoint.clone(),
-                                WriteGateMode::CalibrationUnlocked,
+                                WriteGateMode::MeterDatron1281CalUnlocked,
                                 tmo,
                             )
                             .map_err(|e| {
@@ -5867,7 +5874,7 @@ impl EngineWorker {
                             .open_session_with_timeout(
                                 &dmm_4950_tgt,
                                 config.meter_endpoint.clone(),
-                                WriteGateMode::CalibrationUnlocked,
+                                WriteGateMode::MeterDatron4950CalUnlocked,
                                 tmo,
                             )
                             .map_err(|e| {
@@ -12412,8 +12419,66 @@ impl EngineWorker {
                 let _ = meter.exit_calibration(date_stamp_opt);
             }
 
-            // Optional Opt-In CLRMEM SELF (ENBCAL SPECIAL -> CLRMEM SELF -> EXITCAL)
-            if d.clear_selfcal_memory {
+            // Optional Special Internal Calibration (ENBCAL SPECIAL -> LINEF / CLRMEM SELF / CHSE? -> EXITCAL)
+            if d.run_special_internal {
+                self.check_abort_no_stby()?;
+                self.emit_phase(
+                    Some(CalibrationPhase::Meter3458AArtifactCal),
+                    "Running Datron 1281 Special Internal Calibration (ENBCAL SPECIAL / CHSE?)...",
+                    0.82,
+                    true,
+                );
+                meter
+                    .enable_calibration(Datron1281CalScope::Special, pass)
+                    .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                let sp_res: Result<(), CampaignAbort> = (|| {
+                    if let Some(hz) = d.special_line_freq_hz {
+                        meter
+                            .set_line_frequency(hz)
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push(format!("LINEF {hz}"));
+                    }
+                    if d.clear_selfcal_memory {
+                        meter
+                            .clear_selfcal_memory()
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push("CLRMEM SELF".to_string());
+                    }
+                    if d.special_chse_adc {
+                        meter
+                            .run_special_chse(
+                                pandora_instruments::datron1281::Datron1281SpecialTarget::Adc,
+                            )
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push("CHSE? ADC".to_string());
+                    }
+                    if d.special_chse_dac {
+                        meter
+                            .run_special_chse(
+                                pandora_instruments::datron1281::Datron1281SpecialTarget::Dac,
+                            )
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push("CHSE? DAC".to_string());
+                    }
+                    if d.special_chse_freq {
+                        meter
+                            .run_special_chse(
+                                pandora_instruments::datron1281::Datron1281SpecialTarget::Freq,
+                            )
+                            .map_err(|e| CampaignAbort::Error(e.to_string()))?;
+                        completed_steps.push("CHSE? FREQ".to_string());
+                    }
+                    Ok(())
+                })();
+                let _ = meter.exit_calibration(None);
+                sp_res?;
+                self.log(
+                    LogLevel::Success,
+                    "Completed Datron 1281 Special Internal Calibration (ENBCAL SPECIAL)"
+                        .to_string(),
+                );
+            } else if d.clear_selfcal_memory {
+                // Optional Opt-In CLRMEM SELF (ENBCAL SPECIAL -> CLRMEM SELF -> EXITCAL)
                 self.check_abort_no_stby()?;
                 self.emit_phase(
                     Some(CalibrationPhase::Meter3458AArtifactCal),
@@ -12581,11 +12646,7 @@ impl EngineWorker {
             "Datron 1281"
         };
         let dmm_tgt = config.meter_endpoint.format_bus_target(lbl, true);
-        let gate = if is_1271 {
-            WriteGateMode::CalibrationUnlocked
-        } else {
-            WriteGateMode::MeterDatron1281CalUnlocked
-        };
+        let gate = WriteGateMode::MeterDatron1281CalUnlocked;
         let sess = match self.hub.open_session_with_timeout(
             &dmm_tgt,
             config.meter_endpoint.clone(),
@@ -12604,20 +12665,28 @@ impl EngineWorker {
             }
         };
 
+        let dcfg = &config.artifact_datron1281;
         self.log(
             LogLevel::Info,
-            format!("{lbl}: Running Special Internal Calibration (ENBCAL SPECIAL)..."),
+            format!("{lbl}: Running OEM Special Internal Calibration (ENBCAL SPECIAL / CHSE?)..."),
         );
         let run_res: Result<String, String> = if is_1271 {
             let mut meter =
                 pandora_instruments::datron1271::Datron1271Driver::new(sess).with_io_timeout(tmo);
             let r = meter
-                .run_special_internal_cal(
-                    pass,
-                    clear_selfcal_memory,
-                    run_source_cal,
-                    enable_selfcorr_after,
-                    stamp_opt,
+                .run_special_internal_cal_with_options(
+                    &pandora_instruments::datron1271::Datron1271SpecialInternalOptions {
+                        passnumber: pass.to_string(),
+                        clear_selfcal_memory,
+                        chse_adc: dcfg.special_chse_adc,
+                        chse_dac: dcfg.special_chse_dac,
+                        chse_freq: dcfg.special_chse_freq,
+                        line_freq_hz: dcfg.special_line_freq_hz,
+                        run_source_cal,
+                        run_selfcal: dcfg.run_selfcal_after,
+                        enable_selfcorr_after,
+                        date_stamp: stamp_opt.map(str::to_string),
+                    },
                 )
                 .map(|s| s.raw_reply)
                 .map_err(|e| e.to_string());
@@ -12627,12 +12696,19 @@ impl EngineWorker {
             let mut meter =
                 pandora_instruments::datron1281::Datron1281Driver::new(sess).with_io_timeout(tmo);
             let r = meter
-                .run_special_internal_cal(
-                    pass,
-                    clear_selfcal_memory,
-                    run_source_cal,
-                    enable_selfcorr_after,
-                    stamp_opt,
+                .run_special_internal_cal_with_options(
+                    &pandora_instruments::datron1281::Datron1281SpecialInternalOptions {
+                        passnumber: pass.to_string(),
+                        clear_selfcal_memory,
+                        chse_adc: dcfg.special_chse_adc,
+                        chse_dac: dcfg.special_chse_dac,
+                        chse_freq: dcfg.special_chse_freq,
+                        line_freq_hz: dcfg.special_line_freq_hz,
+                        run_source_cal,
+                        run_selfcal: dcfg.run_selfcal_after,
+                        enable_selfcorr_after,
+                        date_stamp: stamp_opt.map(str::to_string),
+                    },
                 )
                 .map(|s| s.raw_reply)
                 .map_err(|e| e.to_string());
@@ -12661,6 +12737,51 @@ impl EngineWorker {
                     passed: false,
                     message: msg,
                 });
+            }
+        }
+    }
+
+    fn handle_datron4950_set_correction_mode(
+        &mut self,
+        config: &RunConfiguration,
+        certified: bool,
+    ) {
+        use pandora_instruments::datron4950::{Datron4950CorrectionMode, Datron4950Driver};
+        let tmo = config.io_timeout();
+        let dmm_tgt = config.meter_endpoint.format_bus_target("Datron 4950", true);
+        let sess = match self.hub.open_session_with_timeout(
+            &dmm_tgt,
+            config.meter_endpoint.clone(),
+            WriteGateMode::MeterDatron4950CalUnlocked,
+            tmo,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                self.log(
+                    LogLevel::Error,
+                    format!("Datron 4950 connect failed for CORRECTN: {e}"),
+                );
+                return;
+            }
+        };
+        let mode = if certified {
+            Datron4950CorrectionMode::Certified
+        } else {
+            Datron4950CorrectionMode::Base
+        };
+        let mut meter = Datron4950Driver::new(sess).with_io_timeout(tmo);
+        match meter.set_correction_mode(mode) {
+            Ok(()) => {
+                self.log(
+                    LogLevel::Success,
+                    format!("Datron 4950 set to CORRECTN {}.", mode.token()),
+                );
+            }
+            Err(e) => {
+                self.log(
+                    LogLevel::Error,
+                    format!("Datron 4950 CORRECTN {} failed: {e}", mode.token()),
+                );
             }
         }
     }
@@ -12704,12 +12825,19 @@ impl EngineWorker {
                     true,
                 );
                 meter
-                    .run_special_internal_cal(
-                        pass,
-                        d.clear_selfcal_memory,
-                        d.run_source_cal,
-                        d.enable_selfcorr_after,
-                        stamp_opt,
+                    .run_special_internal_cal_with_options(
+                        &pandora_instruments::datron1271::Datron1271SpecialInternalOptions {
+                            passnumber: pass.to_string(),
+                            clear_selfcal_memory: d.clear_selfcal_memory,
+                            chse_adc: d.special_chse_adc,
+                            chse_dac: d.special_chse_dac,
+                            chse_freq: d.special_chse_freq,
+                            line_freq_hz: d.special_line_freq_hz,
+                            run_source_cal: d.run_source_cal,
+                            run_selfcal: d.run_selfcal_after,
+                            enable_selfcorr_after: d.enable_selfcorr_after,
+                            date_stamp: stamp_opt.map(str::to_string),
+                        },
                     )
                     .map_err(|e| {
                         CampaignAbort::Error(format!("Datron 1271 Special Internal Cal failed: {e}"))
@@ -12814,13 +12942,11 @@ impl EngineWorker {
         is_meter_sim: bool,
     ) -> Result<String, CampaignAbort> {
         use pandora_instruments::datron4950::{
-            Datron4950CalScope, Datron4950CharPointRecord, Datron4950HistoryArchive,
-            Datron4950HistoryEntry,
+            Datron4950CertAmbient, Datron4950CharPointRecord, Datron4950CorrectionMode,
+            Datron4950HistoryArchive, Datron4950HistoryEntry,
         };
 
         let c = &config.artifact_datron4950;
-        let pass = c.passnumber.trim();
-        let stamp_opt = Some(c.cal_due_date_stamp.trim()).filter(|s| !s.is_empty());
         let gate_ctx = GateContext {
             calibrator: GateCalibrator::NotUsed,
             standby_confirmed: true,
@@ -12829,7 +12955,7 @@ impl EngineWorker {
 
         self.emit_phase(
             Some(CalibrationPhase::Meter3458AArtifactCal),
-            "Datron 4950: Identifying & starting Characterization Adjustment...",
+            "Datron 4950: Reading identity, calibration dates & internal temperature...",
             0.08,
             true,
         );
@@ -12837,159 +12963,233 @@ impl EngineWorker {
             .identify()
             .map(|id| id.serial)
             .unwrap_or_else(|_| "UNKNOWN".to_string());
+        let cert_date_before = meter
+            .query_date(Some(Datron4950CorrectionMode::Certified))
+            .ok();
+        let base_date = meter.query_date(Some(Datron4950CorrectionMode::Base)).ok();
+        let internal_temp_c = meter.query_temp(None).ok();
+        let temp_delta_cert_c = meter
+            .query_temp(Some(Datron4950CorrectionMode::Certified))
+            .ok();
+        let temp_delta_base_c = meter.query_temp(Some(Datron4950CorrectionMode::Base)).ok();
 
-        if c.run_selfcal_before
+        let enabled_pts: Vec<&crate::DmmManualRangePoint> =
+            c.char_points.iter().filter(|p| p.enabled).collect();
+        let mut history_points: Vec<Datron4950CharPointRecord> = Vec::new();
+        let mut lead_characterized = false;
+        let mut freq_calibrated_hz: Option<f64> = None;
+
+        if !self.await_generic_dmm_adj_gate(
+            "Datron 4950 Enter Certified Calibration (ENBCAL CERTIFIED)",
+            "Confirm rear-panel CALIBRATION switch = ENABLE. Entering Certified Calibration clears Input Zero stores automatically.",
+            is_meter_sim,
+            gate_ctx,
+        )? {
+            return Err(CampaignAbort::GateAborted);
+        }
+
+        meter.enable_certified_calibration().map_err(|e| {
+            CampaignAbort::Error(format!("Datron 4950 ENBCAL CERTIFIED failed: {e}"))
+        })?;
+
+        let cert_amb = if c.cert_ambient_23c {
+            Datron4950CertAmbient::Deg23C
+        } else {
+            Datron4950CertAmbient::Deg20C
+        };
+        meter.set_cert_ambient(cert_amb).map_err(|e| {
+            let _ = meter.exit_calibration(false);
+            CampaignAbort::Error(format!("Datron 4950 CERT_AMB failed: {e}"))
+        })?;
+
+        if c.sync_clock_date {
+            let now_str = Utc::now()
+                .format("%Y-%b-%d %H:%M")
+                .to_string()
+                .to_ascii_uppercase();
+            if let Err(e) = meter.set_clock_date(&now_str) {
+                self.log(
+                    LogLevel::Warn,
+                    format!("Datron 4950 DATE sync skipped/warning: {e}"),
+                );
+            }
+        }
+
+        if c.characterize_2w_lead
             && self.await_generic_dmm_adj_gate(
-                "Datron 4950 Pre-Characterization Selfcal (*CAL?)",
-                "Confirm rear-panel CAL ENABLE = ENABLE and disconnect external leads, then click Proceed.",
+                &format!("Datron 4950 2-Wire Ohms Lead Characterization ({})", c.lead_serial),
+                "Connect the nominated 2-wire Ohms input lead and short HI/LO at the test end, then click Proceed.",
                 is_meter_sim,
                 gate_ctx,
             )?
         {
+            meter.set_lead_serial(&c.lead_serial).map_err(|e| {
+                let _ = meter.exit_calibration(false);
+                CampaignAbort::Error(format!("Datron 4950 LEAD_NO failed: {e}"))
+            })?;
+            meter
+                .characterize_2w_lead()
+                .map_err(|e| {
+                    let _ = meter.exit_calibration(false);
+                    CampaignAbort::Error(format!("Datron 4950 CHSE? LEAD failed: {e}"))
+                })?;
+            lead_characterized = true;
+            self.log(
+                LogLevel::Success,
+                format!("Datron 4950 2-wire lead `{}` characterized (CHSE? LEAD).", c.lead_serial),
+            );
+        }
+
+        if c.run_freq_cal
+            && self.await_generic_dmm_adj_gate(
+                &format!("Datron 4950 Frequency Calibration ({:.3} Hz)", c.freq_cal_hz),
+                "Apply certified 300 Hz (±10%) 1 V or 10 V AC frequency reference, then click Proceed.",
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            meter
+                .run_freq_calibration(Some(c.freq_cal_hz))
+                .map_err(|e| {
+                    let _ = meter.exit_calibration(false);
+                    CampaignAbort::Error(format!("Datron 4950 CAL_FREQ? failed: {e}"))
+                })?;
+            freq_calibrated_hz = Some(c.freq_cal_hz);
+            self.log(
+                LogLevel::Success,
+                format!("Datron 4950 frequency calibrated at {:.3} Hz (CAL_FREQ?).", c.freq_cal_hz),
+            );
+        }
+
+        if c.run_zero_front
+            && self.await_generic_dmm_adj_gate(
+                "Datron 4950 Front 4-Wire Short Zero (PCENT_0)",
+                "Connect a low-thermal 4-wire copper shorting plug to Front terminals, then click Proceed.",
+                is_meter_sim,
+                gate_ctx,
+            )?
+        {
+            meter
+                .run_characterization_point("DCV 0.1,PCENT_0,LCL_GUARD", None)
+                .map_err(|e| {
+                    let _ = meter.exit_calibration(false);
+                    CampaignAbort::Error(format!("Datron 4950 zero characterization failed: {e}"))
+                })?;
+            history_points.push(Datron4950CharPointRecord {
+                function: "DCV".into(),
+                range_label: "0.1 V Zero".into(),
+                setup_cmd: "DCV 0.1,PCENT_0,LCL_GUARD".into(),
+                certified_ref: 0.0,
+                freq_hz: 0.0,
+                pre_reading: Some(0.0),
+                drift_ppm: Some(0.0),
+                passed: true,
+            });
+        }
+
+        let total = enabled_pts.len();
+        for (idx, pt) in enabled_pts.iter().enumerate() {
+            if pt.requires_hv && !config.allow_hv_above_100v {
+                let _ = meter.exit_calibration(false);
+                return Err(CampaignAbort::Error(format!(
+                    "Datron 4950 {} {} requires HV unlock (> 100 V).",
+                    pt.function, pt.range_label
+                )));
+            }
+            let unit = match pt.function.as_str() {
+                "OHM" => "Ω",
+                "DCI" | "ACI" => "A",
+                _ => "V",
+            };
+            if !self.await_generic_dmm_adj_gate(
+                &format!(
+                    "Datron 4950 {} {} ({:.7} {unit}) [{}/{}]",
+                    pt.function,
+                    pt.range_label,
+                    pt.exact_ref,
+                    idx + 1,
+                    total
+                ),
+                &format!(
+                    "Apply certified {} primary standard ({:.7} {unit}) to Datron 4950 ({}), allow thermal soak, then click Proceed.",
+                    pt.function, pt.exact_ref, pt.range_label
+                ),
+                is_meter_sim,
+                gate_ctx,
+            )? {
+                continue;
+            }
+            let prog = 0.30 + 0.55 * ((idx + 1) as f32 / total.max(1) as f32);
             self.emit_phase(
                 Some(CalibrationPhase::Meter3458AArtifactCal),
-                "Datron 4950: Running Pre-Characterization Selfcal (*CAL?)...",
-                0.20,
+                &format!(
+                    "Datron 4950: Certified Cal {} {}...",
+                    pt.function, pt.range_label
+                ),
+                prog,
                 true,
             );
             meter
-                .enable_calibration(Datron4950CalScope::SelfCal, pass)
-                .map_err(|e| CampaignAbort::Error(format!("Datron 4950 ENBCAL SELF failed: {e}")))?;
-            meter
-                .run_selfcal()
-                .map_err(|e| CampaignAbort::Error(format!("Datron 4950 *CAL? failed: {e}")))?;
-            let _ = meter.exit_calibration(None);
-        }
-
-        let mut history_points: Vec<Datron4950CharPointRecord> = Vec::new();
-        let enabled_pts: Vec<&crate::DmmManualRangePoint> =
-            c.char_points.iter().filter(|p| p.enabled).collect();
-
-        if c.run_zero_front || !enabled_pts.is_empty() {
-            meter
-                .enable_calibration(Datron4950CalScope::External, pass)
+                .run_characterization_point(&pt.cal_cmd_hint, Some(pt.exact_ref))
                 .map_err(|e| {
-                    CampaignAbort::Error(format!("Datron 4950 ENBCAL EXTNL failed: {e}"))
+                    let _ = meter.exit_calibration(false);
+                    CampaignAbort::Error(format!(
+                        "Datron 4950 {} {} Certified Cal failed: {e}",
+                        pt.function, pt.range_label
+                    ))
                 })?;
-
-            if c.run_zero_front
-                && self.await_generic_dmm_adj_gate(
-                    "Datron 4950 Front 4-Wire Short Zero Characterization",
-                    "Connect a low-thermal 4-wire copper shorting plug to Front terminals, then click Proceed.",
-                    is_meter_sim,
-                    gate_ctx,
-                )?
-            {
-                meter
-                    .run_characterization_point("DCV 0.1,RESL7,FAST_OFF,FILT_ON", None)
-                    .map_err(|e| {
-                        let _ = meter.exit_calibration(None);
-                        CampaignAbort::Error(format!("Datron 4950 zero characterization failed: {e}"))
-                    })?;
-                history_points.push(Datron4950CharPointRecord {
-                    function: "DCV".into(),
-                    range_label: "0.1 V Zero".into(),
-                    setup_cmd: "DCV 0.1,RESL7,FAST_OFF,FILT_ON".into(),
-                    certified_ref: 0.0,
-                    freq_hz: 0.0,
-                    pre_reading: Some(0.0),
-                    drift_ppm: Some(0.0),
-                    passed: true,
-                });
-            }
-
-            let total = enabled_pts.len();
-            for (idx, pt) in enabled_pts.iter().enumerate() {
-                if pt.requires_hv && !config.allow_hv_above_100v {
-                    let _ = meter.exit_calibration(None);
-                    return Err(CampaignAbort::Error(format!(
-                        "Datron 4950 {} {} requires HV unlock (> 100 V).",
-                        pt.function, pt.range_label
-                    )));
-                }
-                let unit = match pt.function.as_str() {
-                    "OHM" => "Ω",
-                    "DCI" | "ACI" => "A",
-                    _ => "V",
-                };
-                if !self.await_generic_dmm_adj_gate(
-                    &format!(
-                        "Datron 4950 {} {} ({:.7} {unit}) [{}/{}]",
-                        pt.function,
-                        pt.range_label,
-                        pt.exact_ref,
-                        idx + 1,
-                        total
-                    ),
-                    &format!(
-                        "Apply certified {} primary standard ({:.7} {unit}) to Datron 4950 ({}), allow thermal soak, then click Proceed.",
-                        pt.function, pt.exact_ref, pt.range_label
-                    ),
-                    is_meter_sim,
-                    gate_ctx,
-                )? {
-                    continue;
-                }
-                let prog = 0.30 + 0.50 * ((idx + 1) as f32 / total.max(1) as f32);
-                self.emit_phase(
-                    Some(CalibrationPhase::Meter3458AArtifactCal),
-                    &format!(
-                        "Datron 4950: Characterizing {} {}...",
-                        pt.function, pt.range_label
-                    ),
-                    prog,
-                    true,
-                );
-                meter
-                    .run_characterization_point(&pt.cal_cmd_hint, Some(pt.exact_ref))
-                    .map_err(|e| {
-                        let _ = meter.exit_calibration(None);
-                        CampaignAbort::Error(format!(
-                            "Datron 4950 {} {} characterization failed: {e}",
-                            pt.function, pt.range_label
-                        ))
-                    })?;
-                history_points.push(Datron4950CharPointRecord {
-                    function: pt.function.clone(),
-                    range_label: pt.range_label.clone(),
-                    setup_cmd: pt.cal_cmd_hint.clone(),
-                    certified_ref: pt.exact_ref,
-                    freq_hz: pt.freq_hz,
-                    pre_reading: None,
-                    drift_ppm: None,
-                    passed: true,
-                });
-                self.log(
-                    LogLevel::Success,
-                    format!(
-                        "Datron 4950 {} {} ({:.7} {unit}) characterized.",
-                        pt.function, pt.range_label, pt.exact_ref
-                    ),
-                );
-            }
-            let _ = meter.exit_calibration(stamp_opt);
+            history_points.push(Datron4950CharPointRecord {
+                function: pt.function.clone(),
+                range_label: pt.range_label.clone(),
+                setup_cmd: pt.cal_cmd_hint.clone(),
+                certified_ref: pt.exact_ref,
+                freq_hz: pt.freq_hz,
+                pre_reading: None,
+                drift_ppm: None,
+                passed: true,
+            });
+            self.log(
+                LogLevel::Success,
+                format!(
+                    "Datron 4950 {} {} ({:.7} {unit}) Certified Cal complete.",
+                    pt.function, pt.range_label, pt.exact_ref
+                ),
+            );
         }
 
-        if c.run_selfcal_after {
-            let _ = meter.enable_calibration(Datron4950CalScope::SelfCal, pass);
-            let _ = meter.run_selfcal();
-            let _ = meter.exit_calibration(stamp_opt);
+        let _ = meter.exit_calibration(c.annotate_exit_date);
+        if c.apply_certified_corrections_after {
+            let _ = meter.set_correction_mode(Datron4950CorrectionMode::Certified);
         }
-        if c.enable_selfcorr_after {
-            let _ = meter.set_selfcorr(true);
-        }
+        let cert_date_after = meter
+            .query_date(Some(Datron4950CorrectionMode::Certified))
+            .ok();
 
         if c.store_history_record {
             let hist_path = Datron4950HistoryArchive::default_path(&config.output_dir);
             let entry = Datron4950HistoryEntry {
                 timestamp_utc: Utc::now(),
                 serial_number: serial,
-                cal_due_date: c.cal_due_date_stamp.clone(),
+                cal_due_date: cert_date_after.clone().unwrap_or_default(),
                 operator_note: c.operator_note.clone(),
                 ambient_temp_c: Some(c.ambient_temp_c),
                 ambient_rh_pct: Some(c.ambient_rh_pct),
-                selfcal_before: c.run_selfcal_before,
-                selfcal_after: c.run_selfcal_after,
+                cert_ambient_c: Some(cert_amb.degrees_c()),
+                cert_date_before,
+                cert_date_after,
+                base_date,
+                internal_temp_c,
+                temp_delta_cert_c,
+                temp_delta_base_c,
+                lead_serial: if lead_characterized {
+                    Some(c.lead_serial.clone())
+                } else {
+                    None
+                },
+                lead_characterized,
+                freq_calibrated_hz,
+                selfcal_before: false,
+                selfcal_after: false,
                 points: history_points,
             };
             match Datron4950HistoryArchive::append_and_save(&hist_path, entry) {
@@ -13014,7 +13214,7 @@ impl EngineWorker {
 
         self.emit_phase(
             Some(CalibrationPhase::Meter3458AArtifactCal),
-            "Datron 4950 Characterization Adjustment & History Storage complete",
+            "Datron 4950 Certified Calibration & History Storage complete",
             1.0,
             false,
         );

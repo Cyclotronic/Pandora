@@ -402,7 +402,11 @@ impl PrimaryDmmSession {
             PrimaryDmmDriver::Datron4950(d) => {
                 d.sync_live_state().map_err(|e| e.to_string())?;
                 let _ = d.set_input_terminal(self.config.datron4950_input_terminal);
-                let _ = d.set_selfcorr(self.config.datron4950_selfcorr);
+                let _ = d.set_correction_mode(if self.config.datron4950_selfcorr {
+                    pandora_instruments::datron4950::Datron4950CorrectionMode::Certified
+                } else {
+                    pandora_instruments::datron4950::Datron4950CorrectionMode::Base
+                });
                 Ok(())
             }
             PrimaryDmmDriver::Hp34420a(d) => d.initialize().map(|_| ()).map_err(|e| e.to_string()),

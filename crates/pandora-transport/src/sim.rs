@@ -6630,6 +6630,19 @@ pub struct SimDatron4950State {
     pub input_terminal: String,
     pub guard_external: bool,
     pub selfcorr_enabled: bool,
+    pub cal_certified_enabled: bool,
+    pub correction_mode: String,
+    pub cert_ambient_c: u8,
+    pub cert_date: String,
+    pub base_date: String,
+    pub clock_date: String,
+    pub lead_serial: String,
+    pub shunt_serial: String,
+    pub lead_chse_count: u32,
+    pub freq_cal_count: u32,
+    pub cal_point_count: u32,
+    pub nominal_target: Option<f64>,
+    pub nominal_freq_hz: f64,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6647,6 +6660,19 @@ impl SimDatron4950State {
             input_terminal: "FRONT".to_string(),
             guard_external: false,
             selfcorr_enabled: true,
+            cal_certified_enabled: false,
+            correction_mode: "CERTIFIED".to_string(),
+            cert_ambient_c: 23,
+            cert_date: "2026-DEC-15".to_string(),
+            base_date: "1994-MAR-10".to_string(),
+            clock_date: "2027-JAN-02".to_string(),
+            lead_serial: "LEAD-001".to_string(),
+            shunt_serial: "4953-001".to_string(),
+            lead_chse_count: 0,
+            freq_cal_count: 0,
+            cal_point_count: 0,
+            nominal_target: None,
+            nominal_freq_hz: 300.0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6678,7 +6704,7 @@ impl SimDatron4950State {
                 self.tx_queue.push_back(SimReply::Message("1".to_string()));
             } else if up == "*CLS" {
                 self.errors.clear();
-            } else if up == "ERR?" {
+            } else if up == "ERR?" || up == "EXQ?" || up == "DDQ?" || up == "CMQ?" {
                 if let Some((code, msg)) = self.errors.pop_front() {
                     self.tx_queue
                         .push_back(SimReply::Message(format!("{code},\"{msg}\"")));
@@ -6699,6 +6725,180 @@ impl SimDatron4950State {
                 self.selfcorr_enabled = true;
             } else if up == "SELFCORR OFF" {
                 self.selfcorr_enabled = false;
+            } else if up == "ENBCAL CERTIFIED" {
+                self.cal_certified_enabled = true;
+                self.correction_mode = "CERTIFIED".to_string();
+            } else if up.starts_with("ENBCAL ") {
+                self.errors
+                    .push_back((1009, "Passnumber entry error / BASE blocked".to_string()));
+            } else if up == "EXIT" || up == "EXIT DATE" {
+                if self.cal_certified_enabled {
+                    if up == "EXIT DATE" {
+                        self.cert_date = self.clock_date.clone();
+                    }
+                    self.cal_certified_enabled = false;
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                }
+            } else if up == "CORRECTN CERTIFIED" {
+                if self.cal_certified_enabled {
+                    self.errors
+                        .push_back((1035, "Cert selection invalid in cal mode".to_string()));
+                } else {
+                    self.correction_mode = "CERTIFIED".to_string();
+                }
+            } else if up == "CORRECTN BASE" {
+                if self.cal_certified_enabled {
+                    self.errors
+                        .push_back((1034, "Base selection invalid in cal mode".to_string()));
+                } else {
+                    self.correction_mode = "BASE".to_string();
+                }
+            } else if up == "CERT_AMB?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("{}", self.cert_ambient_c)));
+            } else if up == "CERT_AMB DEG20C" {
+                if self.cal_certified_enabled {
+                    self.cert_ambient_c = 20;
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                }
+            } else if up == "CERT_AMB DEG23C" {
+                if self.cal_certified_enabled {
+                    self.cert_ambient_c = 23;
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                }
+            } else if up == "DATE?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.clock_date)));
+            } else if up == "DATE? CERTIFIED" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.cert_date)));
+            } else if up == "DATE? BASE" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.base_date)));
+            } else if let Some(arg) = sub
+                .strip_prefix("DATE ")
+                .or_else(|| sub.strip_prefix("date "))
+            {
+                if self.cal_certified_enabled {
+                    let clean = arg.trim().trim_matches('"');
+                    let date_part = clean.split_whitespace().next().unwrap_or(clean);
+                    if !date_part.is_empty() {
+                        self.clock_date = date_part.to_ascii_uppercase();
+                    }
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                }
+            } else if up == "TEMP?" {
+                self.tx_queue
+                    .push_back(SimReply::Message("+2.310E+01".to_string()));
+            } else if up == "TEMP? CERTIFIED" {
+                self.tx_queue
+                    .push_back(SimReply::Message("+1.000E-01".to_string()));
+            } else if up == "TEMP? BASE" {
+                self.tx_queue
+                    .push_back(SimReply::Message("-4.000E-01".to_string()));
+            } else if up == "LEAD_NO?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.lead_serial)));
+            } else if let Some(arg) = sub
+                .strip_prefix("LEAD_NO ")
+                .or_else(|| sub.strip_prefix("lead_no "))
+            {
+                self.lead_serial = arg.trim().trim_matches('"').to_string();
+            } else if up == "SHUNT_NO?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("\"{}\"", self.shunt_serial)));
+            } else if let Some(arg) = sub
+                .strip_prefix("SHUNT_NO ")
+                .or_else(|| sub.strip_prefix("shunt_no "))
+            {
+                self.shunt_serial = arg.trim().trim_matches('"').to_string();
+            } else if up == "CHSE? LEAD" {
+                if self.cal_certified_enabled {
+                    self.lead_chse_count += 1;
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors
+                        .push_back((1020, "Lead cal needs CERT cal enabled".to_string()));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "NOMINAL?" {
+                let v = self.nominal_target.unwrap_or(self.range_val);
+                self.tx_queue
+                    .push_back(SimReply::Message(fmt_sci_c(v, 7, true)));
+            } else if let Some(arg) = up.strip_prefix("NOMINAL ") {
+                if let Ok(v) = arg.trim().parse::<f64>() {
+                    self.nominal_target = Some(v);
+                } else {
+                    self.errors
+                        .push_back((1007, "Invalid numeric data".to_string()));
+                }
+            } else if up == "NOM_FREQ?" {
+                self.tx_queue.push_back(SimReply::Message(fmt_sci_c(
+                    self.nominal_freq_hz,
+                    7,
+                    true,
+                )));
+            } else if let Some(arg) = up.strip_prefix("NOM_FREQ ") {
+                if let Ok(hz) = arg.trim().parse::<f64>() {
+                    self.nominal_freq_hz = hz;
+                } else {
+                    self.errors
+                        .push_back((1007, "Invalid numeric data".to_string()));
+                }
+            } else if up == "CAL_FREQ?" || up.starts_with("CAL_FREQ? ") {
+                if self.cal_certified_enabled {
+                    let arg = up.strip_prefix("CAL_FREQ?").unwrap_or("").trim();
+                    if arg.is_empty() {
+                        self.freq_cal_count += 1;
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                    } else if let Ok(hz) = arg.parse::<f64>() {
+                        if (270.0..=330.0).contains(&hz) {
+                            self.nominal_freq_hz = hz;
+                            self.freq_cal_count += 1;
+                            self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                        } else {
+                            self.errors
+                                .push_back((1013, "Data out of limit".to_string()));
+                            self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                        }
+                    } else {
+                        self.errors
+                            .push_back((1007, "Invalid numeric data".to_string()));
+                        self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                    }
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "CAL?" || up.starts_with("CAL? ") {
+                if self.cal_certified_enabled {
+                    let arg = up.strip_prefix("CAL?").unwrap_or("").trim();
+                    if arg.is_empty() {
+                        self.cal_point_count += 1;
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                    } else if let Ok(v) = arg.parse::<f64>() {
+                        self.nominal_target = Some(v);
+                        self.cal_point_count += 1;
+                        self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                    } else {
+                        self.errors
+                            .push_back((1007, "Invalid numeric data".to_string()));
+                        self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                    }
+                } else {
+                    self.errors
+                        .push_back((1002, "Calibration disabled".to_string()));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
             } else if up == "RDG?" || up == "X?" {
                 let base = source_val.unwrap_or(0.0);
                 let val = if self.input_terminal == "OFF" {
@@ -6779,6 +6979,10 @@ pub struct SimDatron1271State {
     pub last_cal_value: Option<f64>,
     pub selfcal_count: u32,
     pub zero_count: u32,
+    pub line_freq_hz: u8,
+    pub special_chse_adc_count: u32,
+    pub special_chse_dac_count: u32,
+    pub special_chse_freq_count: u32,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -6803,6 +7007,10 @@ impl SimDatron1271State {
             last_cal_value: None,
             selfcal_count: 0,
             zero_count: 0,
+            line_freq_hz: 60,
+            special_chse_adc_count: 0,
+            special_chse_dac_count: 0,
+            special_chse_freq_count: 0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -6867,6 +7075,33 @@ impl SimDatron1271State {
             } else if up == "CLRMEM SELF" {
                 if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
                     self.selfcal_count = 0;
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                }
+            } else if up == "CHSE? ADC" || up == "CHSE? DAC" || up == "CHSE? FREQ" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    match up.as_str() {
+                        "CHSE? ADC" => self.special_chse_adc_count += 1,
+                        "CHSE? DAC" => self.special_chse_dac_count += 1,
+                        _ => self.special_chse_freq_count += 1,
+                    }
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "LINEF?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("{}", self.line_freq_hz)));
+            } else if up == "LINEF 50" || up == "LINEF 60" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    self.line_freq_hz = if up == "LINEF 50" { 50 } else { 60 };
                 } else {
                     self.errors.push_back((
                         503,
@@ -7131,6 +7366,10 @@ pub struct SimDatron1281State {
     pub last_cal_value: Option<f64>,
     pub selfcal_count: u32,
     pub zero_count: u32,
+    pub line_freq_hz: u8,
+    pub special_chse_adc_count: u32,
+    pub special_chse_dac_count: u32,
+    pub special_chse_freq_count: u32,
     pub errors: VecDeque<(i32, String)>,
     pub rng: SimRng,
     pub(crate) tx_queue: VecDeque<SimReply>,
@@ -7152,6 +7391,10 @@ impl SimDatron1281State {
             last_cal_value: None,
             selfcal_count: 0,
             zero_count: 0,
+            line_freq_hz: 60,
+            special_chse_adc_count: 0,
+            special_chse_dac_count: 0,
+            special_chse_freq_count: 0,
             errors: VecDeque::new(),
             rng: SimRng::new(seed),
             tx_queue: VecDeque::new(),
@@ -7216,6 +7459,33 @@ impl SimDatron1281State {
             } else if up == "CLRMEM SELF" {
                 if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
                     self.selfcal_count = 0;
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                }
+            } else if up == "CHSE? ADC" || up == "CHSE? DAC" || up == "CHSE? FREQ" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    match up.as_str() {
+                        "CHSE? ADC" => self.special_chse_adc_count += 1,
+                        "CHSE? DAC" => self.special_chse_dac_count += 1,
+                        _ => self.special_chse_freq_count += 1,
+                    }
+                    self.tx_queue.push_back(SimReply::Message("0".to_string()));
+                } else {
+                    self.errors.push_back((
+                        503,
+                        "Special cal not enabled (ENBCAL SPECIAL required)".to_string(),
+                    ));
+                    self.tx_queue.push_back(SimReply::Message("1".to_string()));
+                }
+            } else if up == "LINEF?" {
+                self.tx_queue
+                    .push_back(SimReply::Message(format!("{}", self.line_freq_hz)));
+            } else if up == "LINEF 50" || up == "LINEF 60" {
+                if self.cal_enabled_scope.as_deref() == Some("SPECIAL") {
+                    self.line_freq_hz = if up == "LINEF 50" { 50 } else { 60 };
                 } else {
                     self.errors.push_back((
                         503,

@@ -498,9 +498,15 @@ fn check_single_subcommand(
                 }
             }
         }
-        if base == "CAL?" && mode == WriteGateMode::MeterDatron1281CalUnlocked {
-            // Datron 1281 external calibration uses bare `CAL?` (zero / nominal) or
-            // `CAL? <exact_value>` (including negative DCV/DCI polarity points).
+        if base == "CAL?"
+            && matches!(
+                mode,
+                WriteGateMode::MeterDatron1281CalUnlocked
+                    | WriteGateMode::MeterDatron4950CalUnlocked
+            )
+        {
+            // Datron 1271/1281 external calibration and Wavetek 4950 certified calibration use
+            // bare `CAL?` (zero / nominal) or `CAL? <exact_value>` (including negative DCV/DCI).
             if tokens.len() == 1 {
                 return Ok(());
             }
@@ -1210,6 +1216,30 @@ fn check_single_subcommand(
                     reason: "Only CLRMEM SELF is permitted in MeterDatron1281CalUnlocked".into(),
                 });
             }
+            if base == "CHSE?" {
+                if tokens.len() == 2
+                    && matches!(tokens.get(1).copied(), Some("ADC" | "DAC" | "FREQ"))
+                {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only CHSE? ADC, CHSE? DAC, or CHSE? FREQ is permitted in MeterDatron1281CalUnlocked"
+                        .into(),
+                });
+            }
+            if base == "LINEF" {
+                if tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("50" | "60")) {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only LINEF 50 or LINEF 60 is permitted in MeterDatron1281CalUnlocked"
+                        .into(),
+                });
+            }
             let allowed_verbs = [
                 "*CLS",
                 "*WAI",
@@ -1238,6 +1268,7 @@ fn check_single_subcommand(
                 "*CAL?",
                 "SRCE_CAL?",
                 "EXT_DUE?",
+                "LINEF?",
                 "EXQ?",
                 "DDQ?",
                 "ERR?",
@@ -1252,6 +1283,160 @@ fn check_single_subcommand(
                     mode,
                     reason: format!(
                         "`{base}` is not permitted during Datron 1281 calibration adjustment"
+                    ),
+                });
+            }
+        }
+        WriteGateMode::MeterDatron4950CalUnlocked => {
+            if base == "ENBCAL" {
+                if tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("CERTIFIED")) {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only ENBCAL CERTIFIED is permitted in MeterDatron4950CalUnlocked (ENBCAL BASE is blocked)"
+                        .into(),
+                });
+            }
+            if base == "CERT_AMB" {
+                if tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("DEG20C" | "DEG23C"))
+                {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only CERT_AMB DEG20C or CERT_AMB DEG23C is permitted in MeterDatron4950CalUnlocked"
+                        .into(),
+                });
+            }
+            if base == "CHSE?" {
+                if tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("LEAD")) {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only CHSE? LEAD is permitted in MeterDatron4950CalUnlocked".into(),
+                });
+            }
+            if base == "CORRECTN" {
+                if tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("CERTIFIED" | "BASE"))
+                {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only CORRECTN CERTIFIED or CORRECTN BASE is permitted in MeterDatron4950CalUnlocked"
+                        .into(),
+                });
+            }
+            if base == "EXIT" {
+                if tokens.len() == 1
+                    || (tokens.len() == 2 && matches!(tokens.get(1).copied(), Some("DATE")))
+                {
+                    return Ok(());
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "Only EXIT or EXIT DATE is permitted in MeterDatron4950CalUnlocked"
+                        .into(),
+                });
+            }
+            if base == "CAL_FREQ?" {
+                if tokens.len() == 1 {
+                    return Ok(());
+                }
+                if let Some(hz) = tokens.get(1).and_then(|t| t.parse::<f64>().ok()) {
+                    if hz.is_finite() && (270.0..=330.0).contains(&hz) {
+                        return Ok(());
+                    }
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "CAL_FREQ? target must be omitted or within 270..=330 Hz (300 Hz ±10%)"
+                        .into(),
+                });
+            }
+            if base == "NOM_FREQ" {
+                if let Some(hz) = tokens.get(1).and_then(|t| t.parse::<f64>().ok()) {
+                    if hz.is_finite() && (270.0..=330.0).contains(&hz) {
+                        return Ok(());
+                    }
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "NOM_FREQ target must be within 270..=330 Hz (300 Hz ±10%)".into(),
+                });
+            }
+            if base == "NOMINAL" {
+                if let Some(v) = tokens.get(1).and_then(|t| t.parse::<f64>().ok()) {
+                    if v.is_finite() && (-2.0e9..=2.0e9).contains(&v) {
+                        return Ok(());
+                    }
+                }
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: "NOMINAL value must be finite and within ±2e9".into(),
+                });
+            }
+            let allowed_verbs = [
+                "*CLS",
+                "*WAI",
+                "DATE",
+                "LEAD_NO",
+                "SHUNT_NO",
+                "INPUT",
+                "ACCURACY",
+                "BAND",
+                "TRIG_SRCE",
+                "DCV",
+                "ACV",
+                "OHMS",
+                "DCI",
+                "ACI",
+            ];
+            let exact_allowed = [
+                "*IDN?",
+                "*OPT?",
+                "*TST?",
+                "*STB?",
+                "*OPC?",
+                "*ESR?",
+                "CERT_AMB?",
+                "DATE?",
+                "DATE? CERTIFIED",
+                "DATE? BASE",
+                "TEMP?",
+                "TEMP? CERTIFIED",
+                "TEMP? BASE",
+                "TIME?",
+                "NOMINAL?",
+                "NOM_FREQ?",
+                "LEAD_NO?",
+                "SHUNT_NO?",
+                "EXQ?",
+                "DDQ?",
+                "CMQ?",
+                "ERR?",
+                "X?",
+                "RDG?",
+                "FREQ?",
+                "DEVTN?",
+            ];
+            let ok = allowed_verbs.contains(&base) || exact_allowed.contains(&uc.as_str());
+            if !ok {
+                return Err(TransportError::GateRefused {
+                    cmd: full_cmd.to_string(),
+                    mode,
+                    reason: format!(
+                        "`{base}` is not permitted during Wavetek 4950 certified calibration"
                     ),
                 });
             }
@@ -2163,6 +2348,7 @@ fn check_3458a_input_envelope(
         WriteGateMode::ReadOnly
             | WriteGateMode::Meter3458AArtifactCalUnlocked
             | WriteGateMode::MeterDatron1281CalUnlocked
+            | WriteGateMode::MeterDatron4950CalUnlocked
             | WriteGateMode::Meter3458ACalRamWriteUnlocked
     ) {
         return Ok(());
@@ -3065,6 +3251,7 @@ pub fn check_datron_r2d2_command(
     match mode {
         WriteGateMode::Meter3458AArtifactCalUnlocked
         | WriteGateMode::MeterDatron1281CalUnlocked
+        | WriteGateMode::MeterDatron4950CalUnlocked
         | WriteGateMode::Meter3458ACalRamWriteUnlocked => {
             return refuse(
                 "Datron R2D2 commands (other than emergency `O0=`) are blocked during DMM calibration adjustment"
@@ -4099,6 +4286,80 @@ mod tests {
     }
 
     #[test]
+    fn datron4950_cal_gate_allows_only_oem_certified_cal_commands() {
+        let d4950_cal = WriteGateMode::MeterDatron4950CalUnlocked;
+        let ro = WriteGateMode::ReadOnly;
+
+        for cmd in [
+            "ENBCAL CERTIFIED",
+            "CERT_AMB DEG20C",
+            "CERT_AMB DEG23C",
+            "CERT_AMB?",
+            "DATE \"2027-JAN-02 12:00\"",
+            "DATE?",
+            "DATE? CERTIFIED",
+            "DATE? BASE",
+            "TEMP?",
+            "TEMP? CERTIFIED",
+            "TEMP? BASE",
+            "LEAD_NO \"L4950-1\"",
+            "SHUNT_NO \"4953-1\"",
+            "CHSE? LEAD",
+            "NOMINAL 10.000001",
+            "NOMINAL?",
+            "NOM_FREQ 300.0",
+            "NOM_FREQ?",
+            "CAL?",
+            "CAL? 10.000001",
+            "CAL_FREQ?",
+            "CAL_FREQ? 300.0",
+            "EXIT",
+            "EXIT DATE",
+            "CORRECTN CERTIFIED",
+            "CORRECTN BASE",
+            "DCV 10,PCENT_100,LCL_GUARD",
+            "ACV 10,FREQ_1K,PCENT_100,FWR,LCL_GUARD",
+            "OHMS 10000,PCENT_100,FWR,LCL_GUARD",
+            "EXQ?",
+            "DDQ?",
+            "CMQ?",
+        ] {
+            assert!(
+                check_gate(cmd, d4950_cal).is_ok(),
+                "expected `{cmd}` to pass MeterDatron4950CalUnlocked"
+            );
+        }
+
+        // Factory baseline calibration and 1281-only commands MUST be blocked on 4950
+        for cmd in [
+            "ENBCAL BASE",
+            "ENBCAL BASE,1234",
+            "ENBCAL SELF",
+            "ENBCAL EXTNL",
+            "ENBCAL SPECIAL",
+            "CHSE? ACLIN",
+            "CHSE? TMPR",
+            "CHSE? ADC",
+            "CLR?",
+            "CLRMEM SELF",
+            "*CAL?",
+            "EXITCAL",
+            "SELFCORR ON",
+            "CAL_FREQ? 1000.0",
+            "CERT_AMB DEG25C",
+        ] {
+            assert!(
+                check_gate(cmd, d4950_cal).is_err(),
+                "`{cmd}` must be refused in MeterDatron4950CalUnlocked"
+            );
+        }
+        assert!(check_gate("ENBCAL CERTIFIED", ro).is_err());
+        assert!(check_gate("CAL?", ro).is_err());
+        assert!(check_gate("CHSE? LEAD", ro).is_err());
+        assert!(check_gate("CAL_FREQ? 300.0", ro).is_err());
+    }
+
+    #[test]
     fn datron1281_cal_gate_allows_only_validated_1281_cal_commands() {
         let d1281_cal = WriteGateMode::MeterDatron1281CalUnlocked;
         let ro = WriteGateMode::ReadOnly;
@@ -4113,6 +4374,12 @@ mod tests {
             "ENBCAL SPECIAL",
             "ENBCAL SPECIAL,1281",
             "CLRMEM SELF",
+            "CHSE? ADC",
+            "CHSE? DAC",
+            "CHSE? FREQ",
+            "LINEF 50",
+            "LINEF 60",
+            "LINEF?",
             "SRCE_CAL?",
             "*CAL?",
             "CAL?",
@@ -4166,6 +4433,9 @@ mod tests {
             "ENBCAL INVALID,1281",
             "CLRMEM ALL",
             "CLRMEM EXT",
+            "CHSE? LEAD",
+            "CHSE? INVALID",
+            "LINEF 400",
             "CALSEAL",
             "ZERO?",
             "CAL",
