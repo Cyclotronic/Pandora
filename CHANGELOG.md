@@ -4,6 +4,14 @@ All notable changes to the **Pandora** metrology suite (`Pandora-3458A`, `Pandor
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.161] - 2027-01-02
+
+### Fixed
+- **`Pandora-3458A` Small Multiples Linked X-Axis Jumping on Cursor Move (`pandora-gui`)**:
+  - Precomputed a single shared X-axis `(fallback_x, span_secs)` (`compute_small_multiples_shared_x_bounds`) across all visible Small Multiples slots in `show_per_unit_stacked_cards` and passed that identical range to `configure_time_axis_plot` and `apply_time_axis_plot_zoom_and_bounds` for every card sharing `time_link`, eliminating per-frame `egui_plot::link_axis` bound fighting when moving the pointer across cards with staggered timestamps or empty slots.
+  - Cached a stable empty-dataset Timestamp anchor (and deterministic `(0.0, 3600.0)` Elapsed fallback) instead of calling `chrono::Utc::now()` per frame in both Small Multiples and Overlay views so empty charts never drift on repaint.
+  - Added unit tests `small_multiples_shared_x_bounds_unifies_staggered_and_empty_slots` and `small_multiples_linked_plots_have_zero_bound_oscillation_on_cursor_move` verifying shared X-bound computation and zero X/Y bound oscillation across cursor moves (both unzoomed and after zooming/panning).
+
 ## [0.6.160] - 2027-01-02
 
 ### Added

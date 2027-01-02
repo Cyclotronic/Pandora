@@ -2244,7 +2244,12 @@ impl Cal72MonitorPanel {
             let global_origin_unix = if global_origin_unix.is_finite() {
                 global_origin_unix
             } else {
-                pandora_core::datetime_to_unix_secs(chrono::Utc::now())
+                ui.ctx().data_mut(|d| {
+                    *d.get_temp_mut_or_insert_with(
+                        egui::Id::new(("cal72_overlay_empty_ts_anchor", nonce)),
+                        || pandora_core::datetime_to_unix_secs(chrono::Utc::now()),
+                    )
+                })
             };
 
             let mut x_min = f64::INFINITY;
@@ -3952,6 +3957,18 @@ impl Cal72MonitorPanel {
         } else {
             None
         };
+        let empty_ts_anchor = ui.ctx().data_mut(|d| {
+            *d.get_temp_mut_or_insert_with(
+                egui::Id::new(("cal72_small_multiples_empty_ts_anchor", nonce)),
+                || pandora_core::datetime_to_unix_secs(chrono::Utc::now()),
+            )
+        });
+        let (shared_fallback_x, shared_span_secs) = compute_small_multiples_shared_x_bounds(
+            &app.cal72_slots,
+            &app.cal72_monitor_constant_key,
+            time_mode,
+            empty_ts_anchor,
+        );
         let mut open_idx: Option<usize> = None;
         let mut pending_card_ctx_action: Option<GraphPointContextAction> = None;
 
@@ -4042,8 +4059,8 @@ impl Cal72MonitorPanel {
                     });
 
                     let eff_samples = slot.epoch_samples();
-                    let slot_origin_unix = slot_origin_unix_for(eff_samples)
-                        .unwrap_or_else(|| pandora_core::datetime_to_unix_secs(chrono::Utc::now()));
+                    let slot_origin_unix =
+                        slot_origin_unix_for(eff_samples).unwrap_or(empty_ts_anchor);
                     let c0 = eff_samples
                         .iter()
                         .find_map(|s| s.constant_value(&app.cal72_monitor_constant_key))
@@ -4090,19 +4107,10 @@ impl Cal72MonitorPanel {
                         } else {
                             Vec::new()
                         };
-                    let card_x_min = raw_pts.first().map(|p| p[0]).unwrap_or(if time_mode.is_timestamp() {
-                        slot_origin_unix
-                    } else {
-                        0.0
-                    });
-                    let card_x_max = raw_pts.last().map(|p| p[0]).unwrap_or(card_x_min + 3_600.0);
-                    let card_span_secs = (card_x_max - card_x_min).max(60.0);
-                    let card_x_pad = (card_span_secs * 0.02).max(1.0);
-                    let card_fallback_x = if time_mode.is_elapsed() {
-                        (0.0, (card_x_max + card_x_pad).max(60.0))
-                    } else {
-                        (card_x_min - card_x_pad * 0.5, card_x_max + card_x_pad)
-                    };
+                    let card_x_max = raw_pts
+                        .iter()
+                        .map(|p| p[0])
+                        .fold(f64::NEG_INFINITY, f64::max);
                     let mut min_card_y = f64::INFINITY;
                     let mut max_card_y = f64::NEG_INFINITY;
                     for p in raw_pts.iter().chain(comp_pts.iter()) {
@@ -4186,7 +4194,7 @@ impl Cal72MonitorPanel {
                                 .y_axis_min_width(if y_mode.absolute_mode { 74.0 } else { 52.0 })
                                 .link_axis(time_link, [true, false]),
                             time_mode,
-                            card_span_secs,
+                            shared_span_secs,
                             None,
                         );
                         if y_mode.absolute_mode {
@@ -4200,7 +4208,7 @@ impl Cal72MonitorPanel {
                                     pid,
                                     nonce,
                                     time_mode,
-                                    card_fallback_x,
+                                    shared_fallback_x,
                                     (min_card_y - card_pad_y, max_card_y + card_pad_y),
                                     preset_x,
                                     card_preset_y,
@@ -4216,7 +4224,11 @@ impl Cal72MonitorPanel {
                                 } else {
                                     0.0
                                 };
-                                let cone_x1 = card_x_max.max(cone_x0);
+                                let cone_x1 = if card_x_max.is_finite() {
+                                    card_x_max.max(cone_x0)
+                                } else {
+                                    cone_x0
+                                };
                                 let max_d = (cone_x1 - cone_x0) / 86_400.0;
                                 let bound_ppm = app.cal72_drift_limit_ppm_day * max_d;
                                 let bound_y = if y_mode.absolute_mode {
@@ -5674,6 +5686,66 @@ pub(crate) fn sample_marker_points(pts: &[[f64; 2]], max_markers: usize) -> Vec<
     out
 }
 
+/// Computes one shared X-axis `(fallback_x, span_secs)` across all visible Small Multiples slots
+/// so every unit card sharing `time_link` passes identical X bounds to `egui_plot::link_axis`
+/// and `apply_time_axis_plot_zoom_and_bounds`, preventing per-frame X-axis jumping on repaint.
+///
+/// `empty_timestamp_anchor_unix` must be a stable cached UTC Unix timestamp used only when
+/// `time_mode` is `Timestamp` and no visible slot has any valid samples yet.
+pub(crate) fn compute_small_multiples_shared_x_bounds(
+    slots: &[Cal72SlotUiState],
+    constant_key: &str,
+    time_mode: pandora_core::GraphTimeAxisMode,
+    empty_timestamp_anchor_unix: f64,
+) -> ((f64, f64), f64) {
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    for slot in slots {
+        if !slot.visible_on_plot {
+            continue;
+        }
+        if !slot.enabled && slot.samples.is_empty() {
+            continue;
+        }
+        for s in slot.epoch_samples() {
+            if s.is_fault() || s.constant_value(constant_key).is_none() {
+                continue;
+            }
+            let x = if time_mode.is_timestamp() {
+                pandora_core::datetime_to_unix_secs(s.timestamp_utc)
+            } else {
+                (s.elapsed_hours * 3_600.0).max(0.0)
+            };
+            if x.is_finite() {
+                x_min = x_min.min(x);
+                x_max = x_max.max(x);
+            }
+        }
+    }
+
+    if !x_min.is_finite() || !x_max.is_finite() {
+        return if time_mode.is_timestamp() {
+            let anchor = if empty_timestamp_anchor_unix.is_finite() {
+                empty_timestamp_anchor_unix
+            } else {
+                0.0
+            };
+            ((anchor, anchor + 3_600.0), 3_600.0)
+        } else {
+            ((0.0, 3_600.0), 3_600.0)
+        };
+    }
+
+    let span_secs = (x_max - x_min).max(60.0);
+    let x_pad = (span_secs * 0.02).max(1.0);
+    let fallback_x = if time_mode.is_elapsed() {
+        (0.0, (x_max + x_pad).max(60.0))
+    } else {
+        (x_min - x_pad * 0.5, x_max + x_pad)
+    };
+    (fallback_x, span_secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5895,5 +5967,294 @@ mod tests {
         assert!(!m_1000.is_empty() && m_1000.len() <= 201);
         assert_eq!(m_1000.first(), pts_1000.first());
         assert_eq!(m_1000.last(), pts_1000.last());
+    }
+
+    #[test]
+    fn small_multiples_shared_x_bounds_unifies_staggered_and_empty_slots() {
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let anchor_unix = pandora_core::datetime_to_unix_secs(t0) + 123_456.0;
+
+        // All-empty (and FAULT-only) visible slots must return deterministic bounds without Utc::now() drift
+        let empty_slot = make_test_slot("slot_empty", "3458A #Empty", vec![], None);
+        let fault_only_slot = make_test_slot(
+            "slot_fault",
+            "3458A #Fault",
+            vec![make_test_sample(t0, 0.0, f64::NAN, f64::NAN, "FAULT")],
+            None,
+        );
+        let (el_empty_x, el_empty_span) = compute_small_multiples_shared_x_bounds(
+            &[empty_slot.clone(), fault_only_slot.clone()],
+            "CAL72",
+            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
+            anchor_unix,
+        );
+        assert_eq!(el_empty_x, (0.0, 3_600.0));
+        assert_eq!(el_empty_span, 3_600.0);
+
+        let (ts_empty_x, ts_empty_span) = compute_small_multiples_shared_x_bounds(
+            &[empty_slot.clone(), fault_only_slot.clone()],
+            "CAL72",
+            pandora_core::GraphTimeAxisMode::Timestamp,
+            anchor_unix,
+        );
+        assert_eq!(ts_empty_x, (anchor_unix, anchor_unix + 3_600.0));
+        assert_eq!(ts_empty_span, 3_600.0);
+
+        // Staggered visible slots + empty enabled slot + wider hidden slot
+        let slot1 = make_test_slot(
+            "slot_1",
+            "3458A #1",
+            vec![
+                make_test_sample(t0, 0.0, 1.000_000, 35.0, "ACAL_DCV"),
+                make_test_sample(
+                    t0 + chrono::Duration::hours(10),
+                    10.0,
+                    1.000_001,
+                    35.1,
+                    "ACAL_DCV",
+                ),
+            ],
+            None,
+        );
+        let slot2 = make_test_slot(
+            "slot_2",
+            "3458A #2",
+            vec![
+                make_test_sample(
+                    t0 + chrono::Duration::hours(4),
+                    0.0,
+                    1.000_000,
+                    35.0,
+                    "ACAL_DCV",
+                ),
+                make_test_sample(
+                    t0 + chrono::Duration::hours(24),
+                    20.0,
+                    1.000_002,
+                    35.2,
+                    "ACAL_DCV",
+                ),
+            ],
+            None,
+        );
+        let mut hidden_slot = make_test_slot(
+            "slot_hidden",
+            "3458A #Hidden",
+            vec![
+                make_test_sample(
+                    t0 - chrono::Duration::hours(48),
+                    0.0,
+                    1.000_000,
+                    35.0,
+                    "ACAL_DCV",
+                ),
+                make_test_sample(
+                    t0 + chrono::Duration::hours(100),
+                    148.0,
+                    1.000_005,
+                    35.0,
+                    "ACAL_DCV",
+                ),
+            ],
+            None,
+        );
+        hidden_slot.visible_on_plot = false;
+
+        let slots = vec![slot1, slot2, empty_slot, hidden_slot];
+
+        // Timestamp mode: spans slot1 start (t0) through slot2 end (t0 + 24h), ignoring empty & hidden slots
+        let (ts_x, ts_span) = compute_small_multiples_shared_x_bounds(
+            &slots,
+            "CAL72",
+            pandora_core::GraphTimeAxisMode::Timestamp,
+            anchor_unix,
+        );
+        let expected_t_min = pandora_core::datetime_to_unix_secs(t0);
+        let expected_t_max = pandora_core::datetime_to_unix_secs(t0 + chrono::Duration::hours(24));
+        let expected_ts_span = 24.0 * 3_600.0;
+        let expected_ts_pad = expected_ts_span * 0.02;
+        assert!((ts_span - expected_ts_span).abs() < 1e-6);
+        assert!((ts_x.0 - (expected_t_min - expected_ts_pad * 0.5)).abs() < 1e-6);
+        assert!((ts_x.1 - (expected_t_max + expected_ts_pad)).abs() < 1e-6);
+
+        // Elapsed mode: spans 0..20h (+2% pad), ignoring hidden slot's 148h
+        let (el_x, el_span) = compute_small_multiples_shared_x_bounds(
+            &slots,
+            "CAL72",
+            pandora_core::GraphTimeAxisMode::ElapsedSinceEpoch,
+            anchor_unix,
+        );
+        let expected_el_span = 20.0 * 3_600.0;
+        let expected_el_pad = expected_el_span * 0.02;
+        assert!((el_span - expected_el_span).abs() < 1e-6);
+        assert_eq!(el_x.0, 0.0);
+        assert!((el_x.1 - (expected_el_span + expected_el_pad)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn small_multiples_linked_plots_have_zero_bound_oscillation_on_cursor_move() {
+        let ctx = egui::Context::default();
+        let t0 = chrono::DateTime::parse_from_rfc3339("2026-12-20T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let slot1 = make_test_slot(
+            "slot_1",
+            "3458A #1",
+            vec![
+                make_test_sample(t0, 0.0, 1.000_000, 35.0, "ACAL_DCV"),
+                make_test_sample(
+                    t0 + chrono::Duration::hours(6),
+                    6.0,
+                    1.000_001,
+                    35.1,
+                    "ACAL_DCV",
+                ),
+            ],
+            None,
+        );
+        let slot2 = make_test_slot(
+            "slot_2",
+            "3458A #2",
+            vec![
+                make_test_sample(
+                    t0 + chrono::Duration::hours(2),
+                    0.0,
+                    1.000_000,
+                    35.0,
+                    "ACAL_DCV",
+                ),
+                make_test_sample(
+                    t0 + chrono::Duration::hours(18),
+                    16.0,
+                    1.000_003,
+                    35.3,
+                    "ACAL_DCV",
+                ),
+            ],
+            None,
+        );
+        let empty_slot = make_test_slot("slot_3", "3458A #3", vec![], None);
+        let slots = vec![slot1, slot2, empty_slot];
+        let time_mode = pandora_core::GraphTimeAxisMode::Timestamp;
+        let nonce: u64 = 7;
+        let time_link = egui::Id::new(("cal72_per_unit_linked_x", nonce));
+        let anchor_unix = pandora_core::datetime_to_unix_secs(t0);
+        let (shared_fallback_x, shared_span_secs) =
+            compute_small_multiples_shared_x_bounds(&slots, "CAL72", time_mode, anchor_unix);
+
+        let run_frame = |pointer_pos: egui::Pos2| -> Vec<([f64; 2], [f64; 2])> {
+            let mut recorded = Vec::new();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 720.0),
+                )),
+                events: vec![egui::Event::PointerMoved(pointer_pos)],
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let pids = [
+                        "cal72_unit_card_plot_0",
+                        "cal72_unit_card_plot_1",
+                        "cal72_unit_card_plot_2",
+                    ];
+                    let y_ranges = [(-0.5, 1.5), (-1.0, 3.5), (-0.1, 0.1)];
+                    for (idx, &pid) in pids.iter().enumerate() {
+                        set_plot_x_link_group(ui.ctx(), pid, time_link);
+                        let resp = configure_time_axis_plot(
+                            interactive_plot(pid, nonce)
+                                .height(180.0)
+                                .link_axis(time_link, [true, false]),
+                            time_mode,
+                            shared_span_secs,
+                            None,
+                        )
+                        .show(ui, |plot_ui| {
+                            apply_time_axis_plot_zoom_and_bounds(
+                                plot_ui,
+                                pid,
+                                nonce,
+                                time_mode,
+                                shared_fallback_x,
+                                y_ranges[idx],
+                                None,
+                                None,
+                            );
+                            let b = plot_ui.plot_bounds();
+                            (b.min(), b.max())
+                        });
+                        recorded.push(resp.inner);
+                    }
+                });
+            });
+            recorded
+        };
+
+        // Warmup frame + 4 cursor-move frames across different cards (unzoomed)
+        let _ = run_frame(egui::pos2(200.0, 80.0));
+        let baseline = run_frame(egui::pos2(250.0, 100.0));
+        for pos in [
+            egui::pos2(450.0, 120.0),
+            egui::pos2(300.0, 300.0),
+            egui::pos2(600.0, 480.0),
+            egui::pos2(180.0, 90.0),
+        ] {
+            let cur = run_frame(pos);
+            assert_eq!(
+                cur.len(),
+                baseline.len(),
+                "expected all 3 Small Multiples cards to render"
+            );
+            for (idx, ((b_min, b_max), (c_min, c_max))) in
+                baseline.iter().zip(cur.iter()).enumerate()
+            {
+                assert!(
+                    (c_min[0] - b_min[0]).abs() < 1e-6 && (c_max[0] - b_max[0]).abs() < 1e-6,
+                    "Card {idx} X bounds oscillated on cursor move: baseline={b_min:?}..{b_max:?}, cur={c_min:?}..{c_max:?}"
+                );
+                assert!(
+                    (c_min[1] - b_min[1]).abs() < 1e-6 && (c_max[1] - b_max[1]).abs() < 1e-6,
+                    "Card {idx} Y bounds oscillated on cursor move: baseline={b_min:?}..{b_max:?}, cur={c_min:?}..{c_max:?}"
+                );
+            }
+        }
+
+        // Simulate user X-zoom + Y-zoom on Card 0 and verify zero oscillation on subsequent cursor moves
+        let zoomed_x = (shared_fallback_x.0 + 3_600.0, shared_fallback_x.1 - 3_600.0);
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new(("plot_user_zoom_x", time_link, nonce)), true);
+            d.insert_temp(
+                egui::Id::new(("plot_linked_x_bounds", time_link, nonce)),
+                zoomed_x,
+            );
+            d.insert_temp(
+                egui::Id::new(("plot_user_zoom_y", "cal72_unit_card_plot_0", nonce)),
+                true,
+            );
+        });
+        let _ = run_frame(egui::pos2(240.0, 95.0));
+        let zoomed_baseline = run_frame(egui::pos2(360.0, 110.0));
+        for pos in [
+            egui::pos2(520.0, 280.0),
+            egui::pos2(280.0, 460.0),
+            egui::pos2(410.0, 140.0),
+        ] {
+            let cur = run_frame(pos);
+            for (idx, ((b_min, b_max), (c_min, c_max))) in
+                zoomed_baseline.iter().zip(cur.iter()).enumerate()
+            {
+                assert!(
+                    (c_min[0] - b_min[0]).abs() < 1e-6 && (c_max[0] - b_max[0]).abs() < 1e-6,
+                    "Card {idx} zoomed X bounds oscillated on cursor move: baseline={b_min:?}..{b_max:?}, cur={c_min:?}..{c_max:?}"
+                );
+                assert!(
+                    (c_min[1] - b_min[1]).abs() < 1e-6 && (c_max[1] - b_max[1]).abs() < 1e-6,
+                    "Card {idx} zoomed Y bounds oscillated on cursor move: baseline={b_min:?}..{b_max:?}, cur={c_min:?}..{c_max:?}"
+                );
+            }
+        }
     }
 }
