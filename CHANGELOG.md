@@ -4,6 +4,20 @@ All notable changes to the **Pandora** metrology suite (`Pandora-Calibration`, `
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and release tags follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.56] - 2027-01-02
+
+### Added
+- **Combined Measurement Uncertainty ($U$, $k=2$) Error Bars Across Calibration & AC Flatness PDF Reports (`pandora-core`, `pandora-reporting`)**:
+  - Added `AcFlatnessPointRecord::combined_uncert_k2_ppm()` (`pandora-core/src/protocol.rs`) combining reference/detector uncertainty (`ref_uncert_ppm`, $k=2$) in quadrature with Type A repeatability of the mean (`2 * stdev_ppm / sqrt(kept_samples)`).
+  - Rendered per-point `±U(k=2)` vertical error bars with horizontal end-caps on the **AC Flatness / WBV** PDF scatter plot (`pandora-reporting/src/report.rs`), and added horizontal end-caps plus Type A fallback to the **Performance Overview (`% of UUT Specification`)** PDF bar chart whiskers so every measured point displays its combined uncertainty.
+  - Added `RangePointResult::nice_standard_symmetric_bound_with_floor()` (`pandora-core/src/protocol.rs`) for standard metrology symmetric bounds (`±1, ±2, ±2.5, ±5 × 10^k`) with caller-defined minimum floors (such as `%` and low-level SI zero-offset axes).
+
+### Changed
+- **Universal Symmetric Metrology Y-Axis Snapping Across All GUI & PDF Charts (`pandora-reporting`, `pandora-gui`)**:
+  - Applied `nice_standard_symmetric_bound()` / `nice_standard_symmetric_bound_with_floor()` across all remaining PDF and GUI charts so auto-scaled Y-axes always snap to clean symmetric metrology bounds (`±0.05`, `±0.1`, `±0.2`, `±0.25`, `±0.5`, `±1.0`, `±2.0`, `±2.5`, `±5.0`, ...) instead of irregular asymmetric limits:
+    - PDF reports: **Calibration Performance Overview**, **Per-Point Sample Scatter** (with adaptive decimal tick precision for `±0.05` / `±0.25` bounds), **CalCheck Historical Drift Trends**, **AC Flatness / WBV Deviation**, and **Deep Cal Shift Trends** (`deep_cal_pdf.rs`).
+    - Desktop GUI plots: **Point Samples Detail** (`plots.rs`), **% Total Uncertainty Overview Bars** (`plots.rs`), **Vault Shift Bar Chart** (`plots.rs`), **AC Flatness / WBV** (`ac_flatness.rs`), and **CalCheck Shift & Historical Trend Charts** (`calcheck_service.rs`).
+
 ## [0.8.55] - 2027-01-02
 
 ### Added

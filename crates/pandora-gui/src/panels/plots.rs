@@ -736,18 +736,25 @@ impl PlotsPanel {
             } else {
                 spec_plot.max(0.5)
             };
-            let mut y_lo = -min_half;
-            let mut y_hi = min_half;
+            let mut peak_abs = min_half;
             for &v in before_kept.iter().chain(before_rej.iter()) {
-                y_lo = y_lo.min(v - pre_tot_u - 0.12 * y_hi.abs());
-                y_hi = y_hi.max(v + pre_tot_u + 0.12 * y_hi.abs());
+                if v.is_finite() {
+                    peak_abs = peak_abs.max(v.abs() + pre_tot_u);
+                }
             }
             if after.is_some() {
                 for &v in after_kept.iter().chain(after_rej.iter()) {
-                    y_lo = y_lo.min(v - post_tot_u - 0.12 * y_hi.abs());
-                    y_hi = y_hi.max(v + post_tot_u + 0.12 * y_hi.abs());
+                    if v.is_finite() {
+                        peak_abs = peak_abs.max(v.abs() + post_tot_u);
+                    }
                 }
             }
+            let y_std = pandora_core::RangePointResult::nice_standard_symmetric_bound_with_floor(
+                peak_abs,
+                if is_zero { 1e-6 } else { 0.05 },
+            );
+            let y_lo = -y_std;
+            let y_hi = y_std;
             let detail_nonce = ((r.index as u64) << 8)
                 ^ (as_returned as u64)
                 ^ ((app.overlay_both_stages as u64) << 1)
@@ -2279,6 +2286,14 @@ impl PlotsPanel {
         let mut clicked_record: Option<usize> = None;
 
         let bar_max_x = (app.completed_results.len().max(4) as f64) + 1.0;
+        let peak_pct = app.completed_results.iter().fold(100.0_f64, |acc, r| {
+            let mut m = acc.max(r.pct_of_spec_pre.clamp(-200.0, 200.0).abs());
+            if let Some(p) = r.pct_of_spec_post {
+                m = m.max(p.clamp(-200.0, 200.0).abs());
+            }
+            m
+        });
+        let pct_y_bound = pandora_core::RangePointResult::nice_standard_symmetric_bound(peak_pct);
         let overview_hover_pts: Vec<crate::theme::GenericPlotPoint> = app
             .completed_results
             .iter()
@@ -2343,7 +2358,7 @@ impl PlotsPanel {
                                 "cal5700_pct_spec_bars",
                                 app.cal72_plot_bounds_nonce,
                                 (0.0, bar_max_x),
-                                (-125.0, 125.0),
+                                (-pct_y_bound, pct_y_bound),
                                 None,
                                 None,
                             );
@@ -2414,6 +2429,7 @@ impl PlotsPanel {
 
     fn show_vault_shift_plot(app: &mut Cal5700App, ui: &mut egui::Ui, pal: &Palette) {
         if let Some(ref diff) = app.vault_diff {
+            let mut peak_shift = 1.0_f64;
             let bars: Vec<Bar> = diff
                 .rows
                 .iter()
@@ -2425,12 +2441,15 @@ impl PlotsPanel {
                         .or(r.abs_delta)
                         .unwrap_or(0.0)
                         .clamp(-5000.0, 5000.0);
+                    peak_shift = peak_shift.max(y.abs());
                     Bar::new((i + 1) as f64, y)
                         .width(0.6)
                         .name(&r.name)
                         .fill(pal.accent)
                 })
                 .collect();
+            let vault_y_bound =
+                pandora_core::RangePointResult::nice_standard_symmetric_bound(peak_shift);
 
             let n_bars = (bars.len().max(4) as f64) + 1.0;
             with_subtle_plot_grid(ui, pal, |ui| {
@@ -2458,7 +2477,7 @@ impl PlotsPanel {
                                     "cal5700_vault_shift_plot",
                                     app.cal72_plot_bounds_nonce,
                                     (0.0, n_bars),
-                                    (-20.0, 20.0),
+                                    (-vault_y_bound, vault_y_bound),
                                     None,
                                     None,
                                 );

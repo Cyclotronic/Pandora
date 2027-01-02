@@ -1572,12 +1572,34 @@ fn generate_stage_pdf_report_inner(
         let plot_w = x_right - x_left;
         let plot_h = y_top - y_bot;
         let y_zero = y_bot + plot_h * 0.5;
-        let max_pct = 150.0f32;
+        let mut peak_pct = 100.0_f64;
+        for &(r, stats, _, pct_val, v) in &stage_rows {
+            if v != pandora_core::ConformanceVerdict::NotTested && !r.is_skipped() {
+                let uut_denom = r.spec_ppm.abs().max(1e-9);
+                let u_meas = r
+                    .measurement_uncert_ppm(stats)
+                    .unwrap_or(stats.expanded_u_k2_ppm);
+                let u_pct = (u_meas.abs() / uut_denom) * 100.0;
+                if pct_val.is_finite() {
+                    peak_pct = peak_pct.max(pct_val.abs() + u_pct);
+                }
+            }
+        }
+        let max_pct = RangePointResult::nice_standard_symmetric_bound(peak_pct) as f32;
 
         let map_y = |pct: f64| -> f32 {
             let clamped = (pct as f32).clamp(-max_pct, max_pct);
             y_zero + (clamped / max_pct) * (plot_h * 0.5)
         };
+
+        draw_pdf_text(
+            &l,
+            "Whiskers: +/-U(k=2) combined measurement uncertainty",
+            6.5,
+            216.0,
+            194.2,
+            &font,
+        );
 
         draw_filled_rect(&l, x_left, y_bot, plot_w, plot_h, rgb(0.98, 0.99, 1.0));
         draw_stroked_rect(
@@ -1636,6 +1658,21 @@ fn generate_stage_pdf_report_inner(
         );
         l.set_fill_color(rgb(0.20, 0.24, 0.30));
         l.use_text("  0%", 6.8, Mm(15.2), Mm(y_zero - 1.0), &font_mono);
+        l.set_fill_color(rgb(0.25, 0.28, 0.32));
+        l.use_text(
+            format!("+{max_pct:.0}%"),
+            6.6,
+            Mm(15.2),
+            Mm(y_top - 2.2),
+            &font_mono,
+        );
+        l.use_text(
+            format!("-{max_pct:.0}%"),
+            6.6,
+            Mm(15.2),
+            Mm(y_bot + 0.3),
+            &font_mono,
+        );
 
         let n_rows = stage_rows.len();
         let n_pts = n_rows.max(1) as f32;
@@ -1663,13 +1700,20 @@ fn generate_stage_pdf_report_inner(
                 let bx0 = cx - bar_w * 0.5;
                 draw_filled_rect(&l, bx0, by0, bar_w, bh, grade_color(g));
 
-                // DMM measurement uncertainty U(k=2) whisker as % of UUT Spec
+                // Combined measurement uncertainty U(k=2) whisker with end-caps as % of UUT Spec
                 let uut_denom = r.spec_ppm.abs().max(1e-9);
-                if let Some(u_meas) = r.measurement_uncert_ppm(stats) {
+                let u_meas = r
+                    .measurement_uncert_ppm(stats)
+                    .unwrap_or(stats.expanded_u_k2_ppm);
+                if u_meas.is_finite() && u_meas > 0.0 {
                     let u_pct = (u_meas / uut_denom) * 100.0;
                     let wy0 = map_y(pct_val - u_pct);
                     let wy1 = map_y(pct_val + u_pct);
-                    draw_line_seg(&l, cx, wy0, cx, wy1, rgb(0.10, 0.16, 0.24), 0.55);
+                    let cap_w = (bar_w * 0.45).clamp(0.8, 2.2);
+                    let wcol = rgb(0.10, 0.16, 0.24);
+                    draw_line_seg(&l, cx, wy0, cx, wy1, wcol.clone(), 0.55);
+                    draw_line_seg(&l, cx - cap_w, wy0, cx + cap_w, wy0, wcol.clone(), 0.55);
+                    draw_line_seg(&l, cx - cap_w, wy1, cx + cap_w, wy1, wcol, 0.55);
                 }
             }
 
@@ -1879,6 +1923,15 @@ fn generate_stage_pdf_report_inner(
                 let my = map_py(stats.mean_ppm);
                 draw_line_seg(&l, px0, my, px1, my, rgb(0.15, 0.58, 0.34), 0.65);
 
+                let y_dec = if y_bound < 0.1 {
+                    3
+                } else if y_bound < 1.0 {
+                    2
+                } else if y_bound < 10.0 {
+                    1
+                } else {
+                    0
+                };
                 l.set_fill_color(rgb(0.25, 0.28, 0.32));
                 for (y_val, y_pos) in [
                     (y_max, py1 - 2.0),
@@ -1886,7 +1939,7 @@ fn generate_stage_pdf_report_inner(
                     (y_min, py0),
                 ] {
                     l.use_text(
-                        format!("{y_val:+.1}"),
+                        format!("{y_val:+.y_dec$}"),
                         5.8,
                         Mm(bx + 1.5),
                         Mm(y_pos),
@@ -2539,12 +2592,13 @@ pub fn write_calcheck_pdf_report(
         draw_filled_rect(&l, x_left, y_bot, pw, ph, rgb(0.985, 0.99, 1.0));
         draw_stroked_rect(&l, x_left, y_bot, pw, ph, rgb(0.45, 0.50, 0.58), 0.7);
 
-        let mut max_y = 2.0_f64;
+        let mut peak_y = 1.0_f64;
         for h in history {
             if h.shift_ppm_or_val.is_finite() {
-                max_y = max_y.max(h.shift_ppm_or_val.abs() * 1.18);
+                peak_y = peak_y.max(h.shift_ppm_or_val.abs());
             }
         }
+        let max_y = RangePointResult::nice_standard_symmetric_bound(peak_y);
         let y_zero = y_bot + ph * 0.5;
         let map_y = |v: f64| -> f32 {
             let c = (v / max_y).clamp(-1.0, 1.0) as f32;
@@ -2559,9 +2613,16 @@ pub fn write_calcheck_pdf_report(
             rgb(0.25, 0.30, 0.36),
             0.7,
         );
+        let y_dec = if max_y < 1.0 {
+            2
+        } else if max_y < 10.0 {
+            1
+        } else {
+            0
+        };
         for (val, yp) in [(max_y, y_top - 2.0), (0.0, y_zero - 1.0), (-max_y, y_bot)] {
             l.set_fill_color(rgb(0.25, 0.28, 0.32));
-            l.use_text(format!("{val:+.2}"), 6.8, Mm(11.0), Mm(yp), &font_mono);
+            l.use_text(format!("{val:+.y_dec$}"), 6.8, Mm(11.0), Mm(yp), &font_mono);
         }
 
         // Group history by unique timestamp and constant_or_range
@@ -3195,19 +3256,19 @@ pub fn write_ac_flatness_pdf_report(
         let l_min = f_min_cfg.log10();
         let l_max = f_max_cfg.log10().max(l_min + 0.05);
 
-        let mut y_lo = f64::INFINITY;
-        let mut y_hi = f64::NEG_INFINITY;
+        let mut peak_abs = 0.0_f64;
         for r in records {
-            y_lo = y_lo.min(r.error_ppm - r.stdev_ppm.abs());
-            y_hi = y_hi.max(r.error_ppm + r.stdev_ppm.abs());
+            let u_k2 = r.combined_uncert_k2_ppm().max(r.stdev_ppm.abs());
+            if r.error_ppm.is_finite() {
+                peak_abs = peak_abs.max(r.error_ppm.abs() + u_k2);
+            }
         }
-        if !y_lo.is_finite() || !y_hi.is_finite() {
-            y_lo = -10.0;
-            y_hi = 10.0;
+        if !peak_abs.is_finite() || peak_abs <= 0.0 {
+            peak_abs = 10.0;
         }
-        let y_pad = ((y_hi - y_lo) * 0.12).max(1.0);
-        y_lo -= y_pad;
-        y_hi += y_pad;
+        let y_half = RangePointResult::nice_standard_symmetric_bound(peak_abs);
+        let y_lo = -y_half;
+        let y_hi = y_half;
 
         let map_x = |f: f64| -> f32 {
             let lf = f.clamp(f_min_cfg, f_max_cfg).log10();
@@ -3310,7 +3371,7 @@ pub fn write_ac_flatness_pdf_report(
             &font_bold,
         );
         l.use_text(
-            "Deviation from Programmed Amplitude (ppm / %)",
+            "Deviation from Programmed Amplitude [ppm / %] (+/-U(k=2) error bars)",
             8.0,
             Mm(x_left),
             Mm(y_top + 2.6),
@@ -3359,6 +3420,14 @@ pub fn write_ac_flatness_pdf_report(
             };
             let xp = map_x(r.programmed_freq_hz);
             let yp = map_y(r.error_ppm);
+            let u_k2 = r.combined_uncert_k2_ppm();
+            if u_k2.is_finite() && u_k2 > 0.0 {
+                let ey_lo = map_y(r.error_ppm - u_k2);
+                let ey_hi = map_y(r.error_ppm + u_k2);
+                draw_line_seg(&l, xp, ey_lo, xp, ey_hi, col.clone(), 0.55);
+                draw_line_seg(&l, xp - 1.0, ey_lo, xp + 1.0, ey_lo, col.clone(), 0.55);
+                draw_line_seg(&l, xp - 1.0, ey_hi, xp + 1.0, ey_hi, col.clone(), 0.55);
+            }
             draw_diamond(
                 &l,
                 xp,

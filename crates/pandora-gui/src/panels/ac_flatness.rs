@@ -1658,8 +1658,7 @@ impl AcFlatnessPanel {
                 }
                 (a_lo, a_hi)
             } else {
-                let mut y_lo = f64::INFINITY;
-                let mut y_hi = f64::NEG_INFINITY;
+                let mut peak_abs = 0.0_f64;
                 for r in &self.records {
                     let y = y_val_of(r);
                     let sig = if !self.show_error_bars {
@@ -1672,19 +1671,27 @@ impl AcFlatnessPanel {
                     } else {
                         r.stdev_ppm
                     };
-                    y_lo = y_lo.min(y - sig);
-                    y_hi = y_hi.max(y + sig);
+                    if y.is_finite() {
+                        peak_abs = peak_abs.max(y.abs() + sig.abs());
+                    }
                 }
-                if !y_lo.is_finite() || !y_hi.is_finite() {
-                    y_lo = -20.0;
-                    y_hi = 20.0;
-                }
-                let y_pad = ((y_hi - y_lo).abs() * 0.12).max(if use_pct && self.plot_mode == 1 {
+                let floor = if use_pct && self.plot_mode == 1 {
                     0.005
                 } else {
-                    1.0
-                });
-                (y_lo - y_pad, y_hi + y_pad)
+                    0.05
+                };
+                if !peak_abs.is_finite() || peak_abs <= 0.0 {
+                    peak_abs = if use_pct && self.plot_mode == 1 {
+                        0.05
+                    } else {
+                        20.0
+                    };
+                }
+                let y_std =
+                    pandora_core::RangePointResult::nice_standard_symmetric_bound_with_floor(
+                        peak_abs, floor,
+                    );
+                (-y_std, y_std)
             };
 
             let nonce = self.reset_bounds_nonce

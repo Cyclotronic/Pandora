@@ -125,22 +125,21 @@ pub fn write_deep_cal_pdf_report(
         let top: Vec<&ConstantSeriesAnalysis> = ranked.into_iter().take(10).collect();
 
         let mut x_max = 1.0_f64;
-        let mut y_min = -1.0_f64;
-        let mut y_max = 1.0_f64;
+        let mut peak_abs = 0.0_f64;
         for s in &top {
             for p in &s.points {
                 if p.elapsed_days.is_finite() {
                     x_max = x_max.max(p.elapsed_days);
                 }
                 if p.shift_ppm.is_finite() {
-                    y_min = y_min.min(p.shift_ppm);
-                    y_max = y_max.max(p.shift_ppm);
+                    peak_abs = peak_abs.max(p.shift_ppm.abs());
                 }
             }
         }
-        let y_pad = ((y_max - y_min) * 0.12).max(0.5);
-        y_min -= y_pad;
-        y_max += y_pad;
+        let y_bound =
+            pandora_core::RangePointResult::nice_standard_symmetric_bound(peak_abs.max(0.5));
+        let y_min = -y_bound;
+        let y_max = y_bound;
         let map_x = |d: f64| cx0 + ((d / x_max.max(1e-6)) as f32).clamp(0.0, 1.0) * (cx1 - cx0);
         let map_y = |v: f64| {
             cy0 + (((v - y_min) / (y_max - y_min).max(1e-9)) as f32).clamp(0.0, 1.0) * (cy1 - cy0)

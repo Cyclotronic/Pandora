@@ -6396,22 +6396,35 @@ impl RangePointResult {
     }
 
     /// Rounds a positive peak amplitude up to a standard metrology axis bound (`1, 2, 2.5, 5 × 10^k`)
-    /// so linearity y-axes use clean standard limits (e.g. `±0.5`, `±1.0`, `±2.0`, `±2.5`, `±5.0`).
+    /// so charts and PDF reports use clean symmetric limits (e.g. `±0.05`, `±0.1`, `±0.2`, `±0.25`,
+    /// `±0.5`, `±1.0`, `±2.0`, `±2.5`, `±5.0`).
     pub fn nice_standard_symmetric_bound(peak_abs: f64) -> f64 {
-        let target = (peak_abs.abs() * 1.12).max(0.05);
+        Self::nice_standard_symmetric_bound_with_floor(peak_abs, 0.05)
+    }
+
+    /// Rounds a positive peak amplitude up to a standard metrology axis bound (`1, 2, 2.5, 5 × 10^k`)
+    /// using a caller-specified minimum positive `floor` (e.g. `0.005` for `%` axes or `1e-6` for
+    /// small SI zero-offset axes).
+    pub fn nice_standard_symmetric_bound_with_floor(peak_abs: f64, floor: f64) -> f64 {
+        let min_floor = if floor.is_finite() && floor > 0.0 {
+            floor
+        } else {
+            0.05
+        };
+        let target = (peak_abs.abs() * 1.12).max(min_floor);
         if !target.is_finite() {
             return 1.0;
         }
         let exp = target.log10().floor();
         let base = 10.0_f64.powf(exp);
         let frac = target / base;
-        let nice_frac = if frac <= 1.0 {
+        let nice_frac = if frac <= 1.0 + 1e-12 {
             1.0
-        } else if frac <= 2.0 {
+        } else if frac <= 2.0 + 1e-12 {
             2.0
-        } else if frac <= 2.5 {
+        } else if frac <= 2.5 + 1e-12 {
             2.5
-        } else if frac <= 5.0 {
+        } else if frac <= 5.0 + 1e-12 {
             5.0
         } else {
             10.0
@@ -7528,6 +7541,28 @@ pub struct AcFlatnessPointRecord {
     /// Capture-time hardware context for live post-capture uncertainty recalculation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_context: Option<crate::live_eval::CaptureHardwareContext>,
+}
+
+impl AcFlatnessPointRecord {
+    /// Combined expanded measurement uncertainty $U(k=2)$ in ppm for this AC flatness / WBV point,
+    /// combining reference/detector specification uncertainty (`ref_uncert_ppm`, $k=2$) in quadrature
+    /// with Type A repeatability of the mean (`2 * stdev_ppm / sqrt(kept_samples)`).
+    pub fn combined_uncert_k2_ppm(&self) -> f64 {
+        let u_a = if self.stdev_ppm.is_finite() && self.stdev_ppm > 0.0 {
+            if self.kept_samples >= 2 {
+                2.0 * self.stdev_ppm / (self.kept_samples as f64).sqrt()
+            } else {
+                self.stdev_ppm.abs()
+            }
+        } else {
+            0.0
+        };
+        let u_ref = self
+            .ref_uncert_ppm
+            .filter(|u| u.is_finite() && *u > 0.0)
+            .unwrap_or(0.0);
+        u_ref.hypot(u_a)
+    }
 }
 
 /// Converts a linear amplitude gain ratio to dB (`20 * log10(gain)`).
@@ -12921,6 +12956,57 @@ mod tests {
         assert_eq!(RangePointResult::nice_standard_symmetric_bound(1.75), 2.0);
         assert_eq!(RangePointResult::nice_standard_symmetric_bound(1.94), 2.5);
         assert_eq!(RangePointResult::nice_standard_symmetric_bound(4.1), 5.0);
+        assert_eq!(
+            RangePointResult::nice_standard_symmetric_bound(100.0),
+            200.0
+        );
+        assert_eq!(
+            RangePointResult::nice_standard_symmetric_bound_with_floor(0.001, 0.005),
+            0.005
+        );
+        assert!(
+            (RangePointResult::nice_standard_symmetric_bound_with_floor(0.008, 0.005) - 0.01).abs()
+                < 1e-12
+        );
+        let ac_rec = AcFlatnessPointRecord {
+            point_index: 0,
+            amp_index: 0,
+            freq_index: 0,
+            completed_at: Utc::now(),
+            function: "ACV".into(),
+            range_token: "10V".into(),
+            programmed_amplitude: 10.0,
+            unit: "V".into(),
+            programmed_freq_hz: 1000.0,
+            measured_freq_hz: Some(1000.0),
+            measured_mean: 10.0001,
+            measured_median: 10.0001,
+            abs_error: 0.0001,
+            error_ppm: 10.0,
+            error_pct: 0.001,
+            error_db: 0.0,
+            flatness_vs_ref_ppm: Some(0.0),
+            stdev_ppm: 6.0,
+            ref_uncert_ppm: Some(4.0),
+            uut_spec_ppm: Some(50.0),
+            pct_of_spec: Some(20.0),
+            tur: Some(12.5),
+            grade: None,
+            spec_source: None,
+            kept_samples: 16,
+            discarded_samples: 2,
+            meter_temp_c: None,
+            env_temp_c: None,
+            env_rh_pct: None,
+            env_pressure_hpa: None,
+            raw_readings: Vec::new(),
+            discarded_readings: Vec::new(),
+            is_reference_point: false,
+            annotation: None,
+            capture_context: None,
+        };
+        // u_a = 2 * 6 / sqrt(16) = 3.0 ppm; u_ref = 4.0 ppm => combined k=2 = 5.0 ppm
+        assert!((ac_rec.combined_uncert_k2_ppm() - 5.0).abs() < 1e-9);
         assert!(Fluke5450aSpcalReference::dcc_bridge_supports_point(1.0));
         assert!(Fluke5450aSpcalReference::dcc_bridge_supports_point(
             10_000.0

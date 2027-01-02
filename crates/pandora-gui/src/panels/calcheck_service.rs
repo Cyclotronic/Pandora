@@ -1941,7 +1941,9 @@ impl ServiceFunctionsPanel {
                                     })
                                     .collect();
                                 let x_max = (bars.len().max(4) as f64) + 1.0;
-                                let y_lim = (max_pct.max(100.0) * 1.15).max(115.0);
+                                let y_lim = pandora_core::RangePointResult::nice_standard_symmetric_bound(
+                                    max_pct.max(100.0),
+                                );
                                 crate::theme::with_subtle_plot_grid(ui, pal, |ui| {
                                     egui_plot::Plot::new(&plot_id)
                                         .height(160.0)
@@ -2382,26 +2384,23 @@ impl ServiceFunctionsPanel {
                         continue;
                     }
 
-                    let mut y_lo = 0.0_f64;
-                    let mut y_hi = 0.0_f64;
-                    let mut max_abs = 0.0_f64;
+                    let mut peak_abs: f64 = if self.plot_pct_of_spec { 100.0 } else { 1.0 };
+                    let mut max_abs: f64 = 0.0;
                     for (_, latest, v_min, v_max) in bar_items {
-                        y_lo = y_lo.min(*v_min);
-                        y_hi = y_hi.max(*v_max);
-                        max_abs = max_abs.max(latest.abs());
+                        if v_min.is_finite() {
+                            peak_abs = peak_abs.max(v_min.abs());
+                        }
+                        if v_max.is_finite() {
+                            peak_abs = peak_abs.max(v_max.abs());
+                        }
+                        if latest.is_finite() {
+                            peak_abs = peak_abs.max(latest.abs());
+                            max_abs = max_abs.max(latest.abs());
+                        }
                     }
-                    if self.plot_pct_of_spec {
-                        y_lo = y_lo.min(-100.0);
-                        y_hi = y_hi.max(100.0);
-                    }
-                    let y_span = (y_hi - y_lo).abs();
-                    let min_half = if self.plot_pct_of_spec { 20.0 } else { 1.0 };
-                    let y_pad = (y_span * 0.16).max(min_half * 0.25);
-                    let static_y_bounds = if y_span < 1e-9 {
-                        (-min_half, min_half)
-                    } else {
-                        (y_lo - y_pad, y_hi + y_pad)
-                    };
+                    let y_std =
+                        pandora_core::RangePointResult::nice_standard_symmetric_bound(peak_abs);
+                    let static_y_bounds = (-y_std, y_std);
 
                     let mut single_bars: Vec<Bar> = Vec::with_capacity(bar_items.len());
                     let mut span_segments: Vec<([f64; 2], [f64; 2])> = Vec::new();
